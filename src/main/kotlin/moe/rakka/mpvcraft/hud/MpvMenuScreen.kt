@@ -1233,7 +1233,7 @@ object MpvMenuScreen : Screen(MpvUi.text("MpvCraft")) {
         draggingVideoOpacity = false
         draggingTimeline = false
         cfg.save()
-        mc.setScreen(null)
+        mc.gui.setScreen(null)
     }
 
     override fun isPauseScreen(): Boolean = false

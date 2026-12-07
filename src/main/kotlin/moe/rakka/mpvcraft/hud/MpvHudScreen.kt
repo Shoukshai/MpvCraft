@@ -28,12 +28,12 @@ object MpvHudScreen : Screen(MpvUi.text("MpvCraft HUD layout")) {
 
     fun openFromMenu() {
         returnToMenuOnClose = true
-        mc.setScreen(this)
+        mc.gui.setScreen(this)
     }
 
     fun openStandalone() {
         returnToMenuOnClose = false
-        mc.setScreen(this)
+        mc.gui.setScreen(this)
     }
 
     private enum class Target { NONE, VIDEO, SUBS }
@@ -344,7 +344,7 @@ object MpvHudScreen : Screen(MpvUi.text("MpvCraft HUD layout")) {
         cfg.save()
         val returnToMenu = returnToMenuOnClose
         returnToMenuOnClose = false
-        mc.setScreen(if (returnToMenu) MpvMenuScreen else null)
+        mc.gui.setScreen(if (returnToMenu) MpvMenuScreen else null)
     }
 
     override fun isPauseScreen(): Boolean = false

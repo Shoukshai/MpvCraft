@@ -1,88 +1,125 @@
 package moe.rakka.mpvcraft.mpv
 
-import com.sun.jna.Callback
-import com.sun.jna.Library
-import com.sun.jna.Native
-import com.sun.jna.Pointer
-import com.sun.jna.Structure
-import com.sun.jna.StringArray
-import com.sun.jna.ptr.PointerByReference
+import java.lang.foreign.Arena
+import java.lang.foreign.FunctionDescriptor
+import java.lang.foreign.Linker
+import java.lang.foreign.MemoryLayout
+import java.lang.foreign.MemorySegment
+import java.lang.foreign.SymbolLookup
+import java.lang.foreign.ValueLayout.ADDRESS
+import java.lang.foreign.ValueLayout.JAVA_DOUBLE
+import java.lang.foreign.ValueLayout.JAVA_INT
+import java.lang.foreign.ValueLayout.JAVA_LONG
+import java.nio.file.Path
 
-/**
- * Raw JNA bindings against libmpv.
- *
- * Only the handful of entry points we actually need are declared. The C headers
- * these mirror are client.h, render.h and render_gl.h from the mpv source tree.
- *
- * Library name resolution:
- *   Linux   -> libmpv.so.2       (JNA name "mpv.so.2", or plain "mpv")
- *   Windows -> mpv-2.dll         (JNA name "mpv-2")
- *   macOS   -> libmpv.2.dylib
- */
-@Suppress("FunctionName", "unused")
-interface MpvLibrary : Library {
+/** Bindings for the libmpv 2.x client and render APIs. */
+internal class MpvLibrary private constructor(private val symbols: SymbolLookup) {
+    private fun downcall(name: String, result: MemoryLayout, vararg args: MemoryLayout) =
+        LINKER.downcallHandle(symbols.findOrThrow("mpv_$name"), FunctionDescriptor.of(result, *args))
 
-    // ---- client.h -------------------------------------------------------
+    private fun downcallVoid(name: String, vararg args: MemoryLayout) =
+        LINKER.downcallHandle(symbols.findOrThrow("mpv_$name"), FunctionDescriptor.ofVoid(*args))
 
-    fun mpv_create(): Pointer?
-    fun mpv_initialize(ctx: Pointer): Int
-    fun mpv_terminate_destroy(ctx: Pointer)
-    fun mpv_set_option_string(ctx: Pointer, name: String, data: String): Int
-    fun mpv_set_property_string(ctx: Pointer, name: String, data: String): Int
-    fun mpv_command(ctx: Pointer, args: StringArray): Int
-    fun mpv_get_property_string(ctx: Pointer, name: String): Pointer?
-    fun mpv_free(data: Pointer)
-    fun mpv_observe_property(ctx: Pointer, replyUserdata: Long, name: String, format: Int): Int
-    fun mpv_wait_event(ctx: Pointer, timeout: Double): Pointer?
-    fun mpv_wakeup(ctx: Pointer)
-    fun mpv_error_string(error: Int): String?
+    private val create = downcall("create", ADDRESS)
+    private val initialize = downcall("initialize", JAVA_INT, ADDRESS)
+    private val destroy = downcallVoid("terminate_destroy", ADDRESS)
+    private val setOption = downcall("set_option_string", JAVA_INT, ADDRESS, ADDRESS, ADDRESS)
+    private val setProperty = downcall("set_property_string", JAVA_INT, ADDRESS, ADDRESS, ADDRESS)
+    private val command = downcall("command", JAVA_INT, ADDRESS, ADDRESS)
+    private val getProperty = downcall("get_property_string", ADDRESS, ADDRESS, ADDRESS)
+    private val free = downcallVoid("free", ADDRESS)
+    private val observe = downcall("observe_property", JAVA_INT, ADDRESS, JAVA_LONG, ADDRESS, JAVA_INT)
+    private val waitEvent = downcall("wait_event", ADDRESS, ADDRESS, JAVA_DOUBLE)
+    private val wakeup = downcallVoid("wakeup", ADDRESS)
+    private val errorString = downcall("error_string", ADDRESS, JAVA_INT)
+    private val renderCreate = downcall("render_context_create", JAVA_INT, ADDRESS, ADDRESS, ADDRESS)
+    private val render = downcall("render_context_render", JAVA_INT, ADDRESS, ADDRESS)
+    private val renderUpdate = downcall("render_context_update", JAVA_LONG, ADDRESS)
+    private val renderCallback = downcallVoid("render_context_set_update_callback", ADDRESS, ADDRESS, ADDRESS)
+    private val renderFree = downcallVoid("render_context_free", ADDRESS)
 
-    // ---- render.h / render_gl.h ----------------------------------------
+    fun mpv_create(): MemorySegment? = (create.invokeExact() as MemorySegment).nonNull()
+    fun mpv_initialize(ctx: MemorySegment): Int = initialize.invokeExact(ctx) as Int
+    fun mpv_terminate_destroy(ctx: MemorySegment) { destroy.invoke(ctx) }
 
-    fun mpv_render_context_create(res: PointerByReference, mpv: Pointer, params: Pointer): Int
-    fun mpv_render_context_render(ctx: Pointer, params: Pointer): Int
-    fun mpv_render_context_update(ctx: Pointer): Long
-    fun mpv_render_context_set_update_callback(ctx: Pointer, cb: UpdateCallback?, cbCtx: Pointer?)
-    fun mpv_render_context_report_swap(ctx: Pointer)
-    fun mpv_render_context_free(ctx: Pointer)
+    fun mpv_set_option_string(ctx: MemorySegment, name: String, value: String): Int =
+        Arena.ofConfined().use { setOption.invokeExact(ctx, it.allocateFrom(name), it.allocateFrom(value)) as Int }
 
-    /** `void (*mpv_render_update_fn)(void *cb_ctx)` */
-    fun interface UpdateCallback : Callback {
-        fun invoke(cbCtx: Pointer?)
+    fun mpv_set_property_string(ctx: MemorySegment, name: String, value: String): Int =
+        Arena.ofConfined().use { setProperty.invokeExact(ctx, it.allocateFrom(name), it.allocateFrom(value)) as Int }
+
+    fun mpv_command(ctx: MemorySegment, args: Array<out String>): Int = Arena.ofConfined().use { arena ->
+        val argv = arena.allocate(ADDRESS, args.size + 1L)
+        args.forEachIndexed { index, arg ->
+            argv.setAtIndex(ADDRESS, index.toLong(), arena.allocateFrom(arg))
+        }
+        command.invokeExact(ctx, argv) as Int
     }
 
-    /** `void *(*get_proc_address)(void *ctx, const char *name)` */
-    fun interface GetProcAddress : Callback {
-        fun invoke(ctx: Pointer?, name: String): Pointer?
+    fun mpv_get_property_string(ctx: MemorySegment, name: String): String? = Arena.ofConfined().use {
+        val value = (getProperty.invokeExact(ctx, it.allocateFrom(name)) as MemorySegment).nonNull() ?: return null
+        try {
+            value.readCString()
+        } finally {
+            free.invoke(value)
+        }
     }
+
+    fun mpv_observe_property(ctx: MemorySegment, id: Long, name: String, format: Int): Int =
+        Arena.ofConfined().use { observe.invokeExact(ctx, id, it.allocateFrom(name), format) as Int }
+
+    fun mpv_wait_event(ctx: MemorySegment, timeout: Double): MemorySegment? =
+        (waitEvent.invokeExact(ctx, timeout) as MemorySegment).nonNull()
+
+    fun mpv_wakeup(ctx: MemorySegment) { wakeup.invoke(ctx) }
+    fun mpv_error_string(error: Int): String = (errorString.invokeExact(error) as MemorySegment).readCString()
+
+    fun mpv_render_context_create(out: MemorySegment, ctx: MemorySegment, params: MemorySegment): Int =
+        renderCreate.invokeExact(out, ctx, params) as Int
+
+    fun mpv_render_context_render(ctx: MemorySegment, params: MemorySegment): Int =
+        render.invokeExact(ctx, params) as Int
+
+    fun mpv_render_context_update(ctx: MemorySegment): Long = renderUpdate.invokeExact(ctx) as Long
+
+    fun mpv_render_context_set_update_callback(ctx: MemorySegment, callback: MemorySegment) {
+        renderCallback.invoke(ctx, callback, MemorySegment.NULL)
+    }
+
+    fun mpv_render_context_free(ctx: MemorySegment) { renderFree.invoke(ctx) }
 
     companion object {
-        /** Candidate library names, tried in order. */
-        private val CANDIDATES: List<String> = when {
-            System.getProperty("os.name").startsWith("Windows", true) ->
-                listOf("mpv-2", "mpv-1", "libmpv-2", "mpv")
-            System.getProperty("os.name").startsWith("Mac", true) ->
-                listOf("mpv.2", "mpv")
-            else ->
-                listOf("mpv.so.2", "mpv", "mpv.so.1")
-        }
+        internal val LINKER: Linker = Linker.nativeLinker()
+        private var library: MpvLibrary? = null
 
-        /**
-         * Loads libmpv, or returns null with the collected failures in [errors].
-         * An explicit path can be forced with -Dmpvcraft.libmpv=/path/to/libmpv.so.2
-         */
+        @Synchronized
         fun load(errors: MutableList<String>): MpvLibrary? {
-            val override = System.getProperty("mpvcraft.libmpv")
-            val names = if (override.isNullOrBlank()) CANDIDATES else listOf(override)
-            for (name in names) {
+            library?.let { return it }
+            val override = System.getProperty("mpvcraft.libmpv")?.takeIf(String::isNotBlank)
+            val platform = DesktopPlatform.current
+            val bundled = if (override == null && platform != null) {
+                runCatching { BundledLibmpv.extract(platform) }.onFailure {
+                    errors += "bundled libmpv: ${it.message}"
+                }.getOrNull()
+            } else null
+            val candidates = listOfNotNull(override, bundled?.toString(), platform?.libraryName)
+                .let { if (override == null) it else listOf(override) }
+            for (name in candidates) {
+                val arena = Arena.ofShared()
                 try {
-                    return Native.load(
-                        name,
-                        MpvLibrary::class.java,
-                        mapOf(Library.OPTION_STRING_ENCODING to "UTF-8"),
-                    )
-                } catch (t: Throwable) {
-                    errors += "$name: ${t.message}"
+                    val path = Path.of(name)
+                    val lookup = if (override != null || path.isAbsolute) {
+                        SymbolLookup.libraryLookup(path.toAbsolutePath(), arena)
+                    } else {
+                        SymbolLookup.libraryLookup(name, arena)
+                    }
+                    return MpvLibrary(lookup).also {
+                        library = it
+                        moe.rakka.mpvcraft.MpvCraft.logger.info("Loaded libmpv from $name")
+                    }
+                } catch (ex: Exception) {
+                    arena.close()
+                    errors += "$name: ${ex.message}"
                 }
             }
             return null
@@ -90,50 +127,25 @@ interface MpvLibrary : Library {
     }
 }
 
-// ---- structs ------------------------------------------------------------
+internal fun MemorySegment.nonNull(): MemorySegment? = takeIf { it.address() != 0L }
 
-/** `struct mpv_render_param { enum type; void *data; }` */
-@Structure.FieldOrder("type", "data")
-open class MpvRenderParam : Structure() {
-    @JvmField var type: Int = 0
-    @JvmField var data: Pointer? = null
+/** mpv returns NUL-terminated UTF-8 strings without a separate length. */
+internal fun MemorySegment.readCString(): String = reinterpret(Long.MAX_VALUE).getString(0)
+
+/** Borrowed structs are valid until the next mpv_wait_event on the same core. */
+internal class MpvEvent(pointer: MemorySegment) {
+    private val event = pointer.reinterpret(16 + ADDRESS.byteSize())
+    val id: Int get() = event.get(JAVA_INT, 0)
+    val replyUserdata: Long get() = event.get(JAVA_LONG, 8)
+    val data: MemorySegment? get() = event.get(ADDRESS, 16).nonNull()
 }
 
-/** `struct mpv_opengl_init_params { get_proc_address; get_proc_address_ctx; }` */
-@Structure.FieldOrder("get_proc_address", "get_proc_address_ctx")
-open class MpvOpenGLInitParams : Structure() {
-    @JvmField var get_proc_address: MpvLibrary.GetProcAddress? = null
-    @JvmField var get_proc_address_ctx: Pointer? = null
+internal class MpvEventProperty(pointer: MemorySegment) {
+    private val offset = ADDRESS.byteSize()
+    private val property = pointer.reinterpret(3 * offset)
+    val format: Int get() = property.get(JAVA_INT, offset)
+    val data: MemorySegment? get() = property.get(ADDRESS, 2 * offset).nonNull()
 }
-
-/** `struct mpv_opengl_fbo { int fbo; int w; int h; int internal_format; }` */
-@Structure.FieldOrder("fbo", "w", "h", "internal_format")
-open class MpvOpenGLFbo : Structure() {
-    @JvmField var fbo: Int = 0
-    @JvmField var w: Int = 0
-    @JvmField var h: Int = 0
-    @JvmField var internal_format: Int = 0
-}
-
-/** `struct mpv_event { int event_id; int error; uint64_t reply_userdata; void *data; }` */
-@Structure.FieldOrder("event_id", "error", "reply_userdata", "data")
-open class MpvEvent(p: Pointer) : Structure(p) {
-    @JvmField var event_id: Int = 0
-    @JvmField var error: Int = 0
-    @JvmField var reply_userdata: Long = 0
-    @JvmField var data: Pointer? = null
-}
-
-/** `struct mpv_event_property { const char *name; int format; void *data; }` */
-@Structure.FieldOrder("name", "format", "data")
-open class MpvEventProperty(p: Pointer) : Structure(p) {
-    @JvmField var name: String? = null
-    @JvmField var format: Int = 0
-    @JvmField var data: Pointer? = null
-}
-
-
-// ---- constants ----------------------------------------------------------
 
 object Mpv {
     // mpv_format

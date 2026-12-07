@@ -2,5 +2,11 @@
   "key.category.mpvcraft.controls": "MpvCraft",
   "key.mpvcraft.seek_backward": "Seek backward 5 seconds",
   "key.mpvcraft.seek_forward": "Seek forward 5 seconds",
-  "key.mpvcraft.play_pause": "Play / Pause"
+  "key.mpvcraft.play_pause": "Play / Pause",
+  "command.mpvcraft.ytdlp.checking": "Checking the latest yt-dlp version…",
+  "command.mpvcraft.ytdlp.installed": "Installed yt-dlp %s.",
+  "command.mpvcraft.ytdlp.updated": "Updated yt-dlp to %s.",
+  "command.mpvcraft.ytdlp.current": "yt-dlp %s is already up to date.",
+  "command.mpvcraft.ytdlp.failed": "Could not set up yt-dlp (%s).",
+  "command.mpvcraft.ytdlp.js_unavailable": "Deno could not be set up. YouTube playback may require a JavaScript runtime."
 }

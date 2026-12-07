@@ -8,6 +8,7 @@ import moe.rakka.mpvcraft.input.MpvKeyMappings
 import moe.rakka.mpvcraft.mpv.MpvBitmapSubtitlePlayer
 import moe.rakka.mpvcraft.mpv.MpvPlayer
 import moe.rakka.mpvcraft.mpv.MpvPlaylist
+import moe.rakka.mpvcraft.render.PlaybackGl
 import moe.rakka.mpvcraft.render.MpvPipRenderer
 import moe.rakka.mpvcraft.render.MpvSubtitlePipRenderer
 import net.fabricmc.api.ClientModInitializer
@@ -41,11 +42,11 @@ object MpvCraft : ClientModInitializer {
         MpvPlayer.flipY = config.flipY
         MpvPlayer.hwdec = config.hwdec
 
-        PictureInPictureRendererRegistry.register { context ->
-            MpvPipRenderer(context.bufferSource())
+        PictureInPictureRendererRegistry.register {
+            MpvPipRenderer()
         }
-        PictureInPictureRendererRegistry.register { context ->
-            MpvSubtitlePipRenderer(context.bufferSource())
+        PictureInPictureRendererRegistry.register {
+            MpvSubtitlePipRenderer()
         }
 
         HudElementRegistry.attachElementBefore(VanillaHudElements.SLEEP, HUD_LAYER, MpvHud::render)
@@ -58,15 +59,21 @@ object MpvCraft : ClientModInitializer {
             MpvPlaylist.tick()
         }
 
-        // libmpv is NOT initialized here. mpv_render_context_create needs the
-        // OpenGL context to be current, and it wants a real window, so we defer
-        // until the first /mpv play. See MpvPlayer.init().
+        // The player creates its libmpv render context on first playback.
 
         ClientLifecycleEvents.CLIENT_STOPPING.register {
             config.save()
             MpvUi.clearCache()
-            MpvBitmapSubtitlePlayer.shutdown()
-            MpvPlayer.shutdown()
+            try {
+                if (MpvPlayer.available) {
+                    PlaybackGl.withContext {
+                        MpvPlayer.shutdown()
+                        MpvBitmapSubtitlePlayer.shutdown()
+                    }
+                }
+            } finally {
+                PlaybackGl.close()
+            }
         }
 
         logger.info("MpvCraft ready. Use /mpv to open the control menu.")

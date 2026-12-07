@@ -1,13 +1,10 @@
 package moe.rakka.mpvcraft.mpv
 
-import com.sun.jna.Memory
-import com.sun.jna.Pointer
-import com.sun.jna.StringArray
-import com.sun.jna.ptr.PointerByReference
 import moe.rakka.mpvcraft.MpvCraft
 import moe.rakka.mpvcraft.render.GlStateGuard
 import org.lwjgl.BufferUtils
-import org.lwjgl.glfw.GLFW
+import org.lwjgl.sdl.SDLVideo
+import java.lang.foreign.MemorySegment
 import org.lwjgl.opengl.GL33C
 import org.lwjgl.system.MemoryStack
 import java.awt.image.BufferedImage
@@ -49,7 +46,6 @@ import kotlin.math.abs
  */
 object MpvBitmapSubtitlePlayer {
 
-    private const val MPV_STRING_ENCODING = "UTF-8"
     private const val CLOCK_SYNC_INTERVAL_NS = 120_000_000L
     private const val DRIFT_SEEK_THRESHOLD = 0.16
     private const val LOAD_TIMEOUT_NS = 8_000_000_000L
@@ -68,8 +64,8 @@ object MpvBitmapSubtitlePlayer {
     data class SubtitleCrop(val x: Int, val y: Int, val width: Int, val height: Int)
 
     private var lib: MpvLibrary? = null
-    private var handle: Pointer? = null
-    private var renderCtx: Pointer? = null
+    private var handle: MemorySegment? = null
+    private var renderCtx: MpvGlRenderer? = null
     private var ownerGlContext: Long = 0L
 
     @Volatile private var initialized = false
@@ -104,23 +100,6 @@ object MpvBitmapSubtitlePlayer {
     private val frameReady = AtomicBoolean(false)
     private val stopping = AtomicBoolean(false)
     private var eventThread: Thread? = null
-
-    // Native callback instances must be strongly reachable for the entire core lifetime.
-    private val procAddressCb = MpvLibrary.GetProcAddress { _, name ->
-        val addr = GLFW.glfwGetProcAddress(name)
-        if (addr == 0L) null else Pointer(addr)
-    }
-    private val updateCb = MpvLibrary.UpdateCallback { frameReady.set(true) }
-
-    // Long-lived render API memory.
-    private var apiTypeMem: Memory? = null
-    private var advancedMem: Memory? = null
-    private var glInitParams: MpvOpenGLInitParams? = null
-    private var createParams: Array<MpvRenderParam>? = null
-    private var fboStruct: MpvOpenGLFbo? = null
-    private var flipYMem: Memory? = null
-    private var blockForTargetTimeMem: Memory? = null
-    private var renderParams: Array<MpvRenderParam>? = null
 
     var targetFbo: Int = 0
         private set
@@ -404,7 +383,7 @@ object MpvBitmapSubtitlePlayer {
     private fun init(): Boolean {
         if (initialized) return true
         if (permanentFailure != null) return false
-        if (GLFW.glfwGetCurrentContext() == 0L) return false
+        if (SDLVideo.SDL_GL_GetCurrentContext() == 0L) return false
 
         val errors = mutableListOf<String>()
         val library = MpvLibrary.load(errors)
@@ -533,7 +512,7 @@ object MpvBitmapSubtitlePlayer {
         runtimeProperty("force-rgba-osd-rendering", "yes")
         runtimeProperty("blend-subtitles", "no")
 
-        ownerGlContext = GLFW.glfwGetCurrentContext()
+        ownerGlContext = SDLVideo.SDL_GL_GetCurrentContext()
         if (!GlStateGuard.guarded { createRenderContext(library, h) }) {
             handle = null
             ownerGlContext = 0L
@@ -550,60 +529,16 @@ object MpvBitmapSubtitlePlayer {
         return true
     }
 
-    private fun createRenderContext(library: MpvLibrary, h: Pointer): Boolean {
-        val api = Memory(7).also { it.setString(0, "opengl") }
-        apiTypeMem = api
-
-        val glInit = MpvOpenGLInitParams().also {
-            it.get_proc_address = procAddressCb
-            it.get_proc_address_ctx = null
-            it.write()
-        }
-        glInitParams = glInit
-
-        val advanced = Memory(4).also { it.setInt(0, 0) }
-        advancedMem = advanced
-
-        @Suppress("UNCHECKED_CAST")
-        val params = MpvRenderParam().toArray(4) as Array<MpvRenderParam>
-        params[0].type = Mpv.RENDER_PARAM_API_TYPE
-        params[0].data = api
-        params[1].type = Mpv.RENDER_PARAM_OPENGL_INIT_PARAMS
-        params[1].data = glInit.pointer
-        params[2].type = Mpv.RENDER_PARAM_ADVANCED_CONTROL
-        params[2].data = advanced
-        params[3].type = Mpv.RENDER_PARAM_INVALID
-        params[3].data = null
-        params.forEach { it.write() }
-        createParams = params
-
-        val out = PointerByReference()
-        val rc = library.mpv_render_context_create(out, h, params[0].pointer)
-        if (rc < 0) {
-            permanentFailure = "Detached subtitle render context failed: ${library.mpv_error_string(rc)}"
-            MpvCraft.logger.warn(permanentFailure)
-            return false
-        }
-        val ctx = out.value
-        renderCtx = ctx
-        library.mpv_render_context_set_update_callback(ctx, updateCb, null)
-
-        fboStruct = MpvOpenGLFbo()
-        flipYMem = Memory(4)
-        blockForTargetTimeMem = Memory(4).also { it.setInt(0, 0) }
-
-        @Suppress("UNCHECKED_CAST")
-        val rp = MpvRenderParam().toArray(4) as Array<MpvRenderParam>
-        rp[0].type = Mpv.RENDER_PARAM_OPENGL_FBO
-        rp[1].type = Mpv.RENDER_PARAM_FLIP_Y
-        rp[2].type = Mpv.RENDER_PARAM_BLOCK_FOR_TARGET_TIME
-        rp[2].data = blockForTargetTimeMem
-        rp[3].type = Mpv.RENDER_PARAM_INVALID
-        renderParams = rp
-        return true
+    private fun createRenderContext(library: MpvLibrary, h: MemorySegment): Boolean = try {
+        renderCtx = MpvGlRenderer(library, h, frameReady)
+        true
+    } catch (error: Exception) {
+        permanentFailure = "Detached subtitle render context: ${error.message}"
+        MpvCraft.logger.warn(permanentFailure)
+        false
     }
 
-    private fun startEventLoop(library: MpvLibrary, h: Pointer) {
+    private fun startEventLoop(library: MpvLibrary, h: MemorySegment) {
         val t = Thread({
             while (!stopping.get()) {
                 val evPtr = try {
@@ -614,8 +549,8 @@ object MpvBitmapSubtitlePlayer {
                 } ?: continue
                 if (stopping.get()) return@Thread
 
-                val ev = MpvEvent(evPtr).also { it.read() }
-                when (ev.event_id) {
+                val ev = MpvEvent(evPtr)
+                when (ev.id) {
                     Mpv.EVENT_NONE -> Unit
                     Mpv.EVENT_SHUTDOWN -> return@Thread
                     Mpv.EVENT_FILE_LOADED -> {
@@ -655,10 +590,9 @@ object MpvBitmapSubtitlePlayer {
      */
     fun consumePendingRedraw(): Boolean {
         val ctx = renderCtx ?: return false
-        val library = lib ?: return false
         if (!hasOwningGlContext()) return false
         if (!frameReady.getAndSet(false)) return false
-        val flags = library.mpv_render_context_update(ctx)
+        val flags = ctx.update()
         return (flags and Mpv.RENDER_UPDATE_FRAME) != 0L
     }
 
@@ -735,10 +669,6 @@ object MpvBitmapSubtitlePlayer {
         val library = lib ?: return false
         val ctx = renderCtx ?: return false
         if (!hasOwningGlContext()) return false
-        val fbo = fboStruct ?: return false
-        val flip = flipYMem ?: return false
-        val noWait = blockForTargetTimeMem ?: return false
-        val params = renderParams ?: return false
         if (!ensureTarget(width, height)) return false
 
         // Transparent clear is important for areas untouched by mpv's subtitle OSD.
@@ -749,20 +679,8 @@ object MpvBitmapSubtitlePlayer {
             GL33C.glClearBufferfv(GL33C.GL_COLOR, 0, stack.floats(0f, 0f, 0f, 0f))
         }
 
-        fbo.fbo = targetFbo
-        fbo.w = width
-        fbo.h = height
-        fbo.internal_format = GL33C.GL_RGBA8
-        fbo.write()
-        flip.setInt(0, if (MpvPlayer.flipY) 1 else 0)
-
-        params[0].data = fbo.pointer
-        params[1].data = flip
-        params[2].data = noWait
-        params[3].data = null
-        params.forEach { it.write() }
-
-        val rc = library.mpv_render_context_render(ctx, params[0].pointer)
+        GL33C.glBindFramebuffer(GL33C.GL_FRAMEBUFFER, 0)
+        val rc = ctx.render(targetFbo, width, height, MpvPlayer.flipY)
         if (rc < 0) {
             sourceFailure = "Detached subtitle render failed: ${library.mpv_error_string(rc)}"
             MpvCraft.logger.warn(sourceFailure)
@@ -963,7 +881,7 @@ object MpvBitmapSubtitlePlayer {
     private fun command(vararg args: String) {
         val library = lib ?: return
         val h = handle ?: return
-        library.mpv_command(h, StringArray(args, MPV_STRING_ENCODING))
+        library.mpv_command(h, args)
     }
 
     private fun setProperty(name: String, value: String) {
@@ -975,12 +893,7 @@ object MpvBitmapSubtitlePlayer {
     private fun getProperty(name: String): String? {
         val library = lib ?: return null
         val h = handle ?: return null
-        val p = library.mpv_get_property_string(h, name) ?: return null
-        return try {
-            p.getString(0, MPV_STRING_ENCODING)
-        } finally {
-            library.mpv_free(p)
-        }
+        return library.mpv_get_property_string(h, name)
     }
 
     private fun releaseTarget() {
@@ -1045,8 +958,7 @@ object MpvBitmapSubtitlePlayer {
         if (ctx != null && ownerCurrent) {
             GlStateGuard.guarded {
                 releaseTarget()
-                library.mpv_render_context_set_update_callback(ctx, null, null)
-                library.mpv_render_context_free(ctx)
+                ctx.close()
             }
             renderFreed = true
         } else if (ctx == null && ownerCurrent) {
@@ -1065,16 +977,8 @@ object MpvBitmapSubtitlePlayer {
         visibleCropInternal = null
         lastVisibleCropInternal = null
         lastRenderNanos = 0L
-        apiTypeMem = null
-        advancedMem = null
-        glInitParams = null
-        createParams = null
-        fboStruct = null
-        flipYMem = null
-        blockForTargetTimeMem = null
-        renderParams = null
     }
 
     private fun hasOwningGlContext(): Boolean =
-        ownerGlContext != 0L && GLFW.glfwGetCurrentContext() == ownerGlContext
+        ownerGlContext != 0L && SDLVideo.SDL_GL_GetCurrentContext() == ownerGlContext
 }

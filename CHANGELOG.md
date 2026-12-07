@@ -2,6 +2,13 @@
 
 All notable changes to **MpvCraft** are documented here.
 
+## [0.1.0-alpha.3] - Unreleased
+
+- Updated to Minecraft 26.3 and ported video and detached bitmap subtitles to its OpenGL and Vulkan renderers.
+- Bundled libmpv for x86-64 and ARM64 on Windows, Linux and macOS.
+- Added `/mpv ytdlp` to install or update the instance's yt-dlp resolver and set up Deno for YouTube.
+- Migrated the libmpv integration from JNA to Java 25 FFM.
+
 ## [0.1.0-alpha.2] - Unreleased
 
 Alpha 2 focuses on playback navigation and day-to-day media handling while keeping the existing libmpv rendering and detached subtitle architecture intact.

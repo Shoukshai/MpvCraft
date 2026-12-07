@@ -1,12 +1,14 @@
 package moe.rakka.mpvcraft.mpv
 
-import com.sun.jna.Memory
-import com.sun.jna.Pointer
-import com.sun.jna.StringArray
-import com.sun.jna.ptr.PointerByReference
 import moe.rakka.mpvcraft.MpvCraft
 import moe.rakka.mpvcraft.render.GlStateGuard
-import org.lwjgl.glfw.GLFW
+import moe.rakka.mpvcraft.render.PlaybackGl
+import org.lwjgl.sdl.SDLVideo
+import java.lang.foreign.ValueLayout.JAVA_INT
+import java.lang.foreign.ValueLayout.JAVA_LONG
+import java.lang.foreign.ValueLayout.JAVA_DOUBLE
+import java.lang.foreign.ValueLayout.ADDRESS
+import java.lang.foreign.MemorySegment
 import org.lwjgl.opengl.GL33C
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
@@ -23,11 +25,10 @@ import java.util.concurrent.atomic.AtomicLong
  */
 object MpvPlayer {
 
-    private const val MPV_STRING_ENCODING = "UTF-8"
 
     private var lib: MpvLibrary? = null
-    private var handle: Pointer? = null
-    private var renderCtx: Pointer? = null
+    private var handle: MemorySegment? = null
+    private var renderCtx: MpvGlRenderer? = null
     private var ownerGlContext: Long = 0L
 
     @Volatile var available: Boolean = false; private set
@@ -83,29 +84,6 @@ object MpvPlayer {
     private var appliedSubAttached: Boolean? = null
     private var lastDetachedClockSyncNanos: Long = 0L
 
-    /**
-     * Native callbacks must stay strongly reachable for as long as libmpv can
-     * call them. If the GC eats these you get a native crash with no stack.
-     */
-    private val procAddressCb = MpvLibrary.GetProcAddress { _, name ->
-        val addr = GLFW.glfwGetProcAddress(name)
-        if (addr == 0L) null else Pointer(addr)
-    }
-
-    private val updateCb = MpvLibrary.UpdateCallback { frameReady.set(true) }
-
-    // Long lived native memory, allocated once and reused every frame.
-    private var apiTypeMem: Memory? = null
-    private var advancedMem: Memory? = null
-    private var glInitParams: MpvOpenGLInitParams? = null
-    private var createParams: Array<MpvRenderParam>? = null
-
-    private var fboStruct: MpvOpenGLFbo? = null
-    private var flipYMem: Memory? = null
-    /** 0 = never let libmpv sleep the Minecraft render thread until a video PTS. */
-    private var blockForTargetTimeMem: Memory? = null
-    private var renderParams: Array<MpvRenderParam>? = null
-
     private var eventThread: Thread? = null
 
     /** Flip the image vertically. MC draws y-down, GL is y-up, so this is normally true. */
@@ -129,6 +107,15 @@ object MpvPlayer {
     fun init(): Boolean {
         if (available) return true
         if (failureReason != null) return false
+        return try {
+            PlaybackGl.withContext(::initialize)
+        } catch (error: Exception) {
+            fail("Could not initialize OpenGL for libmpv: ${error.message}")
+            false
+        }
+    }
+
+    private fun initialize(): Boolean {
 
         val errors = mutableListOf<String>()
         val library = MpvLibrary.load(errors)
@@ -158,13 +145,7 @@ object MpvPlayer {
         // Direct http(s) media URLs still bypass yt-dlp and are opened normally.
         library.mpv_set_option_string(h, "ytdl", "yes")
         library.mpv_set_option_string(h, "ytdl-format", "bestvideo+bestaudio/best")
-        ytDlpExecutable = locateYtDlp()
-        val ytdlScriptOptions = buildList {
-            add("ytdl_hook-try_ytdl_first=yes")
-            ytDlpExecutable?.let { add("ytdl_hook-ytdl_path=$it") }
-        }.joinToString(",")
-        library.mpv_set_option_string(h, "script-opts", ytdlScriptOptions)
-        ytDlpExecutable?.let { MpvCraft.logger.info("yt-dlp resolver: $it") }
+        updateResolver(library, h, initializing = true)
 
         // Allow the UI/command volume control to use the requested 0..200% range.
         library.mpv_set_option_string(h, "volume-max", "200")
@@ -197,7 +178,7 @@ object MpvPlayer {
         }
         handle = h
 
-        val currentGlContext = GLFW.glfwGetCurrentContext()
+        val currentGlContext = SDLVideo.SDL_GL_GetCurrentContext()
         if (currentGlContext == 0L) {
             handle = null
             library.mpv_terminate_destroy(h)
@@ -236,65 +217,15 @@ object MpvPlayer {
         return true
     }
 
-    private fun createRenderContext(library: MpvLibrary, h: Pointer): Boolean {
-        val api = Memory(7).also { it.setString(0, "opengl") }
-        apiTypeMem = api
-
-        val glInit = MpvOpenGLInitParams().also {
-            it.get_proc_address = procAddressCb
-            it.get_proc_address_ctx = null
-            it.write()
-        }
-        glInitParams = glInit
-
-        // Advanced control stays off. Enabling it is a promise that the render
-        // thread never waits on ordinary libmpv API work; this integration also
-        // issues normal player commands from Minecraft's client/render thread and
-        // does not satisfy that stronger contract. OpenGL itself still stays inside
-        // the mpv_render_* calls made with the owning context current.
-        val advanced = Memory(4).also { it.setInt(0, 0) }
-        advancedMem = advanced
-
-        @Suppress("UNCHECKED_CAST")
-        val params = MpvRenderParam().toArray(4) as Array<MpvRenderParam>
-        params[0].type = Mpv.RENDER_PARAM_API_TYPE
-        params[0].data = api
-        params[1].type = Mpv.RENDER_PARAM_OPENGL_INIT_PARAMS
-        params[1].data = glInit.pointer
-        params[2].type = Mpv.RENDER_PARAM_ADVANCED_CONTROL
-        params[2].data = advanced
-        params[3].type = Mpv.RENDER_PARAM_INVALID
-        params[3].data = null
-        params.forEach { it.write() }
-        createParams = params
-
-        val out = PointerByReference()
-        val rc = library.mpv_render_context_create(out, h, params[0].pointer)
-        if (rc < 0) {
-            fail("mpv_render_context_create failed: ${library.mpv_error_string(rc)}")
-            return false
-        }
-        val ctx = out.value
-        renderCtx = ctx
-        library.mpv_render_context_set_update_callback(ctx, updateCb, null)
-
-        // Reusable per-frame render params.
-        fboStruct = MpvOpenGLFbo()
-        flipYMem = Memory(4)
-        blockForTargetTimeMem = Memory(4).also { it.setInt(0, 0) }
-
-        @Suppress("UNCHECKED_CAST")
-        val rp = MpvRenderParam().toArray(4) as Array<MpvRenderParam>
-        rp[0].type = Mpv.RENDER_PARAM_OPENGL_FBO
-        rp[1].type = Mpv.RENDER_PARAM_FLIP_Y
-        rp[2].type = Mpv.RENDER_PARAM_BLOCK_FOR_TARGET_TIME
-        rp[2].data = blockForTargetTimeMem
-        rp[3].type = Mpv.RENDER_PARAM_INVALID
-        renderParams = rp
-        return true
+    private fun createRenderContext(library: MpvLibrary, h: MemorySegment): Boolean = try {
+        renderCtx = MpvGlRenderer(library, h, frameReady)
+        true
+    } catch (error: Exception) {
+        fail("libmpv render context: ${error.message}")
+        false
     }
 
-    private fun startEventLoop(library: MpvLibrary, h: Pointer) {
+    private fun startEventLoop(library: MpvLibrary, h: MemorySegment) {
         val t = Thread({
             while (!stopping.get()) {
                 val evPtr = try {
@@ -309,8 +240,8 @@ object MpvPlayer {
                 // native handle is destroyed.
                 if (stopping.get()) return@Thread
 
-                val ev = MpvEvent(evPtr).also { it.read() }
-                when (ev.event_id) {
+                val ev = MpvEvent(evPtr)
+                when (ev.id) {
                     Mpv.EVENT_NONE -> Unit
                     Mpv.EVENT_SHUTDOWN -> return@Thread
                     Mpv.EVENT_FILE_LOADED -> {
@@ -325,9 +256,8 @@ object MpvPlayer {
                         subtitle = ""
                         subtitlePresentation = SubtitlePresentation.NONE
                         subtitlePresentationDirty.set(true)
-                        MpvBitmapSubtitlePlayer.deactivate()
                     }
-                    Mpv.EVENT_PROPERTY_CHANGE -> ev.data?.let { handleProperty(ev.reply_userdata, it) }
+                    Mpv.EVENT_PROPERTY_CHANGE -> ev.data?.let { handleProperty(ev.replyUserdata, it) }
                 }
             }
         }, "mpvcraft-events")
@@ -336,8 +266,8 @@ object MpvPlayer {
         eventThread = t
     }
 
-    private fun handleProperty(id: Long, dataPtr: Pointer) {
-        val prop = MpvEventProperty(dataPtr).also { it.read() }
+    private fun handleProperty(id: Long, dataPtr: MemorySegment) {
+        val prop = MpvEventProperty(dataPtr)
         val d = prop.data ?: run {
             // property became unavailable
             if (id == Mpv.OBS_SUB_TEXT) subtitle = ""
@@ -347,7 +277,7 @@ object MpvPlayer {
         when (prop.format) {
             // For STRING the payload is a char**, so one extra dereference.
             Mpv.FORMAT_STRING -> {
-                val str = d.getPointer(0)?.getString(0, MPV_STRING_ENCODING) ?: ""
+                val str = d.reinterpret(ADDRESS.byteSize()).get(ADDRESS, 0).nonNull()?.readCString() ?: ""
                 when (id) {
                     Mpv.OBS_SUB_TEXT -> subtitle = str
                     Mpv.OBS_TITLE -> title = str
@@ -355,7 +285,7 @@ object MpvPlayer {
                 }
             }
             Mpv.FORMAT_INT64 -> {
-                val v = d.getLong(0).toInt()
+                val v = d.reinterpret(JAVA_LONG.byteSize()).get(JAVA_LONG, 0).toInt()
                 when (id) {
                     Mpv.OBS_WIDTH -> if (v > 0 && v != videoWidth) {
                         videoWidth = v
@@ -368,7 +298,7 @@ object MpvPlayer {
                 }
             }
             Mpv.FORMAT_FLAG -> {
-                val v = d.getInt(0) != 0
+                val v = d.reinterpret(JAVA_INT.byteSize()).get(JAVA_INT, 0) != 0
                 when (id) {
                     Mpv.OBS_PAUSE -> paused = v
                     Mpv.OBS_EOF_REACHED -> {
@@ -379,7 +309,7 @@ object MpvPlayer {
                 }
             }
             Mpv.FORMAT_DOUBLE -> {
-                val v = d.getDouble(0)
+                val v = d.reinterpret(JAVA_DOUBLE.byteSize()).get(JAVA_DOUBLE, 0)
                 when (id) {
                     Mpv.OBS_TIME_POS -> positionSeconds = if (v.isFinite()) v.coerceAtLeast(0.0) else 0.0
                     Mpv.OBS_DURATION -> durationSeconds = if (v.isFinite()) v.coerceAtLeast(0.0) else 0.0
@@ -400,13 +330,12 @@ object MpvPlayer {
      */
     fun consumePendingRedraw(): Boolean {
         val ctx = renderCtx ?: return false
-        val library = lib ?: return false
         if (!hasOwningGlContext()) return false
 
         // If another callback races this update it flips frameReady back to true,
         // so the following Minecraft frame will consume the next notification.
         if (!frameReady.getAndSet(false)) return false
-        library.mpv_render_context_update(ctx)
+        ctx.update()
         return true
     }
 
@@ -500,30 +429,8 @@ object MpvPlayer {
             MpvCraft.logger.error("Refusing libmpv render: Minecraft's owning OpenGL context is not current")
             return false
         }
-        val fboS = fboStruct ?: return false
-        val flip = flipYMem ?: return false
-        val noTimingWait = blockForTargetTimeMem ?: return false
-        val rp = renderParams ?: return false
         if (!ensureTarget(width, height)) return false
-
-        fboS.fbo = targetFbo
-        fboS.w = width
-        fboS.h = height
-        fboS.internal_format = GL33C.GL_RGBA8
-        fboS.write()
-
-        flip.setInt(0, if (flipY) 1 else 0)
-
-        rp[0].data = fboS.pointer
-        rp[1].data = flip
-        rp[2].data = noTimingWait
-        rp[3].data = null
-        rp.forEach { it.write() }
-
-        // Do not pre-bind the target here. libmpv owns GL while render() runs and
-        // binds the FBO described above itself. Entering with our FBO/viewport
-        // already active violates the render_gl.h state contract.
-        val rc = lib.mpv_render_context_render(ctx, rp[0].pointer)
+        val rc = ctx.render(targetFbo, width, height, flipY)
         if (rc < 0) {
             MpvCraft.logger.warn("mpv render failed: ${lib.mpv_error_string(rc)}")
             return false
@@ -536,7 +443,7 @@ object MpvPlayer {
     fun command(vararg args: String): Int {
         val lib = lib ?: return -1
         val h = handle ?: return -1
-        return lib.mpv_command(h, StringArray(args, MPV_STRING_ENCODING))
+        return lib.mpv_command(h, args)
     }
 
     /**
@@ -547,9 +454,7 @@ object MpvPlayer {
     fun getProperty(name: String): String? {
         val lib = lib ?: return null
         val h = handle ?: return null
-        val p = lib.mpv_get_property_string(h, name) ?: return null
-        val s = try { p.getString(0, MPV_STRING_ENCODING) } finally { lib.mpv_free(p) }
-        return s
+        return lib.mpv_get_property_string(h, name)
     }
 
     /**
@@ -836,7 +741,7 @@ object MpvPlayer {
         if (looksLikeWebPage(path) && ytDlpExecutable == null) {
             MpvCraft.logger.warn(
                 "Opening a web-page URL without a detected yt-dlp executable. " +
-                    "Direct media URLs may still work, but page extraction will usually fail: $path"
+                    "Run /mpv ytdlp to install the page resolver: $path"
             )
         }
         MpvBitmapSubtitlePlayer.deactivate()
@@ -885,41 +790,34 @@ object MpvPlayer {
     fun setVolume(v: Int) = setProperty("volume", v.coerceIn(0, 200).toString())
 
 
-    private fun locateYtDlp(): String? {
-        val configured = sequenceOf(
-            System.getProperty("mpvcraft.ytdlp"),
-            runCatching { MpvCraft.config.ytDlpPath }.getOrNull(),
-        ).mapNotNull { it?.trim()?.takeIf(String::isNotEmpty) }
-            .map(::File)
-            .firstOrNull { it.isFile }
-        if (configured != null) return configured.absolutePath
-
-        val names = if (System.getProperty("os.name").lowercase().contains("win")) {
-            listOf("yt-dlp.exe", "yt-dlp_x86.exe")
-        } else {
-            listOf("yt-dlp")
-        }
-
-        val gameDir = MpvCraft.mc.gameDirectory
-        val localCandidates = buildList {
-            names.forEach { name ->
-                add(File(gameDir, name))
-                add(File(gameDir, "tools/$name"))
-                add(File(gameDir, "mpvcraft/$name"))
-            }
-        }
-        localCandidates.firstOrNull { it.isFile }?.let { return it.absolutePath }
-
-        val path = System.getenv("PATH").orEmpty()
-        path.split(File.pathSeparatorChar).forEach { dir ->
-            if (dir.isBlank()) return@forEach
-            names.forEach { name ->
-                val candidate = File(dir, name)
-                if (candidate.isFile) return candidate.absolutePath
-            }
-        }
-        return null
+    fun refreshYtDlp() {
+        val library = lib ?: return
+        val h = handle ?: return
+        updateResolver(library, h, initializing = false)
     }
+
+    private fun updateResolver(library: MpvLibrary, h: MemorySegment, initializing: Boolean) {
+        val executable = YtDlp.locate()?.toString()
+        val scriptOptions = buildList {
+            add("ytdl_hook-try_ytdl_first=yes")
+            executable?.let { add("ytdl_hook-ytdl_path=${mpvQuoted(it)}") }
+        }.joinToString(",")
+        val deno = YtDlp.deno()
+        val set = if (initializing) library::mpv_set_option_string else library::mpv_set_property_string
+        if (deno != null) {
+            set(h, "ytdl-raw-options", "js-runtimes=${mpvQuoted("deno:$deno")}")
+        }
+        val result = set(h, "script-opts", scriptOptions)
+        if (result >= 0) {
+            ytDlpExecutable = executable
+            executable?.let { MpvCraft.logger.info("yt-dlp resolver: $it") }
+        } else {
+            MpvCraft.logger.warn("Could not configure yt-dlp resolver: ${library.mpv_error_string(result)}")
+        }
+    }
+
+    // mpv's key/value options use a UTF-8 byte count for %length% escapes.
+    private fun mpvQuoted(value: String): String = "%${value.toByteArray(Charsets.UTF_8).size}%$value"
 
     private fun looksLikeWebPage(value: String): Boolean {
         val lower = value.trim().lowercase()
@@ -963,8 +861,7 @@ object MpvPlayer {
             if (hasOwnerContext) {
                 GlStateGuard.guarded {
                     releaseTarget()
-                    library.mpv_render_context_set_update_callback(ctx, null, null)
-                    library.mpv_render_context_free(ctx)
+                    ctx.close()
                 }
                 renderContextFreed = true
             } else {
@@ -990,14 +887,6 @@ object MpvPlayer {
         handle = null
         lib = null
         frameReady.set(false)
-        apiTypeMem = null
-        advancedMem = null
-        glInitParams = null
-        createParams = null
-        fboStruct = null
-        flipYMem = null
-        blockForTargetTimeMem = null
-        renderParams = null
         currentSource = null
         hasFile = false
         positionSeconds = 0.0
@@ -1012,7 +901,7 @@ object MpvPlayer {
     }
 
     private fun hasOwningGlContext(): Boolean =
-        ownerGlContext != 0L && GLFW.glfwGetCurrentContext() == ownerGlContext
+        ownerGlContext != 0L && SDLVideo.SDL_GL_GetCurrentContext() == ownerGlContext
 
     private fun fail(msg: String) {
         failureReason = msg

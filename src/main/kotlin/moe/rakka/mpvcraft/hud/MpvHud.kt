@@ -36,8 +36,8 @@ object MpvHud {
 
     /** HUD layer callback, runs every frame while in game. */
     fun render(context: GuiGraphicsExtractor, tickCounter: DeltaTracker) {
-        if (mc.level == null || mc.options.hideGui) return
-        if (mc.screen is MpvHudScreen) return
+        if (mc.level == null || mc.gui.hud.isHidden) return
+        if (mc.gui.screen() is MpvHudScreen) return
         draw(context, editing = false)
     }
 

@@ -17,7 +17,7 @@ object MpvKeyMappings {
     private val seekBackward: KeyMapping = KeyMappingHelper.registerKeyMapping(
         KeyMapping(
             "key.mpvcraft.seek_backward",
-            InputConstants.Type.KEYSYM,
+            InputConstants.Type.KEYBOARD,
             InputConstants.KEY_LEFT,
             category,
         )
@@ -26,7 +26,7 @@ object MpvKeyMappings {
     private val seekForward: KeyMapping = KeyMappingHelper.registerKeyMapping(
         KeyMapping(
             "key.mpvcraft.seek_forward",
-            InputConstants.Type.KEYSYM,
+            InputConstants.Type.KEYBOARD,
             InputConstants.KEY_RIGHT,
             category,
         )
@@ -35,7 +35,7 @@ object MpvKeyMappings {
     private val playPause: KeyMapping = KeyMappingHelper.registerKeyMapping(
         KeyMapping(
             "key.mpvcraft.play_pause",
-            InputConstants.Type.KEYSYM,
+            InputConstants.Type.KEYBOARD,
             InputConstants.KEY_K,
             category,
         )
@@ -43,7 +43,7 @@ object MpvKeyMappings {
 
     fun register() {
         ClientTickEvents.END_CLIENT_TICK.register tick@{ client ->
-            if (client.screen != null) return@tick
+            if (client.gui.screen() != null) return@tick
             while (seekBackward.consumeClick()) {
                 if (MpvPlayer.hasFile) MpvPlayer.seek(-5)
             }

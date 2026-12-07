@@ -132,8 +132,9 @@ object MpvPlaylist {
         if (serial == observedNaturalEndSerial) return
         observedNaturalEndSerial = serial
         if (!autoPlayNext || !active) return
-        if (currentIndex in 0 until entries.lastIndex) {
-            playIndex(currentIndex + 1)
+        if (currentIndex in 0 until entries.lastIndex && playIndex(currentIndex + 1)) {
+            // keep-open may have paused the previous item after reaching EOF.
+            MpvPlayer.setProperty("pause", "no")
         }
     }
 

@@ -12,6 +12,9 @@ import moe.rakka.mpvcraft.hud.MpvMenuScreen
 import moe.rakka.mpvcraft.hud.MpvUi
 import moe.rakka.mpvcraft.mpv.MpvPlayer
 import moe.rakka.mpvcraft.mpv.MpvPlaylist
+import moe.rakka.mpvcraft.mpv.YtDlp
+import net.minecraft.network.chat.Component
+import java.util.concurrent.atomic.AtomicBoolean
 import net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallback
 import net.fabricmc.fabric.api.client.command.v2.FabricClientCommandSource
 
@@ -28,6 +31,8 @@ object MpvCommand {
     /** Which screen the pending open should show. */
     @Volatile
     var pendingHud: Boolean = false
+
+    private val updatingYtDlp = AtomicBoolean(false)
 
     // Brigadier builders typed to Fabric's client command source, built directly
     // rather than through ClientCommandManager so there is one less Fabric API
@@ -63,6 +68,7 @@ object MpvCommand {
                             }
                         )
                     )
+                    .then(lit("ytdlp").executes { installYtDlp(); 1 })
                     .then(lit("pause").executes { MpvPlayer.togglePause(); 1 })
                     .then(lit("stop").executes { MpvPlayer.stop(); 1 })
                     .then(lit("skipintro").executes {
@@ -117,14 +123,45 @@ object MpvCommand {
     fun tick() {
         if (pendingOpen) {
             pendingOpen = false
-            if (pendingHud) MpvHudScreen.openStandalone() else mc.setScreen(MpvMenuScreen)
+            if (pendingHud) MpvHudScreen.openStandalone() else mc.gui.setScreen(MpvMenuScreen)
+        }
+    }
+
+    private fun installYtDlp() {
+        if (!updatingYtDlp.compareAndSet(false, true)) {
+            say(Component.translatable("command.mpvcraft.ytdlp.checking"))
+            return
+        }
+        say(Component.translatable("command.mpvcraft.ytdlp.checking"))
+        Thread.ofVirtual().name("mpvcraft-ytdlp").start {
+            val result = runCatching { YtDlp.installOrUpdate() }
+            mc.schedule {
+                try {
+                    result.onSuccess {
+                        MpvPlayer.refreshYtDlp()
+                        say(Component.translatable("command.mpvcraft.ytdlp.${it.status}", it.version))
+                        if (!it.jsAvailable) say(Component.translatable("command.mpvcraft.ytdlp.js_unavailable"))
+                    }.onFailure {
+                        MpvCraft.logger.warn("yt-dlp setup failed", it)
+                        say(Component.translatable("command.mpvcraft.ytdlp.failed", it.message ?: ""))
+                    }
+                } finally {
+                    updatingYtDlp.set(false)
+                }
+            }
+        }
+    }
+
+    private fun say(message: Component) {
+        mc.schedule {
+            mc.gui.hud.chat.addClientSystemMessage(Component.literal("[mpv] ").append(message))
         }
     }
 
     private fun say(msg: String) {
         val lines = msg.split('\n')
         mc.schedule {
-            lines.forEach { mc.gui.chat.addClientSystemMessage(MpvUi.text("[mpv] $it")) }
+            lines.forEach { mc.gui.hud.chat.addClientSystemMessage(MpvUi.text("[mpv] $it")) }
         }
     }
 }

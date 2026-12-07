@@ -2,5 +2,11 @@
   "key.category.mpvcraft.controls": "MpvCraft",
   "key.mpvcraft.seek_backward": "Reculer de 5 secondes",
   "key.mpvcraft.seek_forward": "Avancer de 5 secondes",
-  "key.mpvcraft.play_pause": "Lecture / Pause"
+  "key.mpvcraft.play_pause": "Lecture / Pause",
+  "command.mpvcraft.ytdlp.checking": "Vérification de la dernière version de yt-dlp…",
+  "command.mpvcraft.ytdlp.installed": "yt-dlp %s est installé.",
+  "command.mpvcraft.ytdlp.updated": "yt-dlp a été mis à jour vers %s.",
+  "command.mpvcraft.ytdlp.current": "yt-dlp %s est déjà à jour.",
+  "command.mpvcraft.ytdlp.failed": "Configuration de yt-dlp impossible (%s).",
+  "command.mpvcraft.ytdlp.js_unavailable": "Deno n’a pas pu être configuré. La lecture de YouTube peut nécessiter un moteur JavaScript."
 }

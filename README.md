@@ -4,7 +4,7 @@
 
 Play local videos or supported URLs in-game, move and resize the video independently from Minecraft's UI, select audio/subtitle tracks, browse chapters, and detach supported subtitles into their own HUD layer.
 
-> **Status:** `0.1.0-alpha.2` is currently an unreleased development build. Core playback is usable, but some features are still experimental and may change.
+> **Status:** `0.1.0-alpha.3` is currently an unreleased development build. Core playback is usable, but some features are still experimental and may change.
 
 ## Screenshots
 
@@ -46,197 +46,24 @@ Play local videos or supported URLs in-game, move and resize the video independe
 
 ## Requirements
 
-MpvCraft currently requires:
-
-- Minecraft **26.1.x**
-- **Fabric Loader**
-- **Fabric API**
-- **Fabric Language Kotlin**
-- A compatible **libmpv shared library installed separately**
-
-JNA is bundled with MpvCraft and does **not** need to be installed separately.
-
-> [!IMPORTANT]
-> **libmpv is not bundled with MpvCraft.**
->
-> Installing only `MpvCraft.jar`, Fabric API and Fabric Language Kotlin is not enough for video playback. Follow the libmpv installation instructions below.
-
----
+- Minecraft Java Edition **26.3** on Java 25 with Fabric Loader **0.20.1** or later
+- Fabric API **0.166.2+26.3** and Fabric Language Kotlin **1.14.2+kotlin.2.4.21** or compatible updates
+- Windows, macOS or glibc-based Linux on x86-64 or ARM64. The Linux bundles target glibc 2.38 or later and use the desktop’s graphics and audio system libraries.
+- An OpenGL 3.3-capable driver. With Minecraft set to Vulkan, MpvCraft uses a hidden OpenGL context for libmpv.
 
 # Installation
 
-## Video installation guide
+Install Fabric and put the MpvCraft JAR, Fabric API and Fabric Language Kotlin in the instance's `mods` folder. MpvCraft extracts its bundled libmpv and dependencies on first playback. The same mod JAR supports Minecraft's OpenGL and Vulkan renderers.
 
-Prefer a video walkthrough? This guide covers the complete MpvCraft installation, including Fabric dependencies, libmpv setup, and the first launch.
+To use a custom libmpv 2.x build, set `-Dmpvcraft.libmpv=/absolute/path/to/the/library` in the launcher's JVM arguments.
 
-[![MpvCraft Installation & Setup Guide](https://img.youtube.com/vi/bT_kmIrsdoQ/maxresdefault.jpg)](https://youtu.be/bT_kmIrsdoQ)
+## Webpage playback
 
-**Watch on YouTube:** https://youtu.be/bT_kmIrsdoQ
+Run `/mpv ytdlp` in a world or on a server. The command checks the official stable release, installs yt-dlp if it is missing, and updates it when a newer version is available. If the selected executable is already current, the command keeps it. The command also sets up Deno when needed for YouTube extraction.
 
-## 1. Install Fabric
+MpvCraft stores managed tools under `mpvcraft/tools` in the instance and uses them on the next playback request. It can also discover an existing tool through `-Dmpvcraft.ytdlp`, the `ytDlpPath` setting, the instance root, `tools/`, `mpvcraft/` or the system `PATH`. When an external copy is outdated, the command installs an updated managed copy and leaves the external executable in place.
 
-Install Fabric Loader for Minecraft 26.1.x, then add these mods to your instance's `mods` folder:
-
-- MpvCraft
-- Fabric API
-- Fabric Language Kotlin
-
-For the current alpha, the development versions are:
-
-- Fabric Loader `0.19.5` or newer compatible version
-- Fabric API `0.155.3+26.1.2` or newer compatible version
-- Fabric Language Kotlin `1.14.1+kotlin.2.4.20` or newer compatible version
-
-## 2. Install libmpv
-
-MpvCraft talks directly to **libmpv**, the shared-library form of [mpv](https://mpv.io/).
-
-The official mpv installation page is available here:
-
-- https://mpv.io/installation/
-
-### Windows
-
-For Windows, a convenient source of current libmpv builds is **shinchiro's mpv Windows builds**.
-
-The libmpv packages are available here:
-
-- https://sourceforge.net/projects/mpv-player-windows/files/libmpv/
-
-For a normal 64-bit Windows installation, download the latest archive named similar to:
-
-```text
-mpv-dev-x86_64-YYYYMMDD-git-XXXXXXXXXX.7z
-```
-
-Use the regular `x86_64` build for the safest compatibility.
-
-The `x86_64-v3` build is only appropriate if your CPU supports the x86-64-v3 instruction set.
-
-After downloading:
-
-1. Extract the `.7z` archive somewhere permanent, for example:
-
-   ```text
-   C:\Tools\libmpv\
-   ```
-
-2. Find `mpv-2.dll` inside the extracted files.
-
-3. Tell Java/MpvCraft where the DLL is by adding this JVM argument to your Minecraft instance:
-
-   ```text
-   -Dmpvcraft.libmpv=C:\Tools\libmpv\mpv-2.dll
-   ```
-
-   In most launchers, JVM arguments are available in the instance/profile Java settings.
-
-4. Start Minecraft.
-
-If libmpv is already available through the Windows library search path / `PATH`, MpvCraft may find it automatically, but the explicit JVM property above is the most reliable setup.
-
-> [!TIP]
-> You want the **`libmpv` / `mpv-dev`** package, not only a standalone `mpv.exe` player build.
-
-### Linux
-
-Install a package that provides the libmpv shared library, normally:
-
-```text
-libmpv.so.2
-```
-
-If the library is installed in a standard system library path, MpvCraft should detect it automatically.
-
-Otherwise, pass the full path explicitly:
-
-```text
--Dmpvcraft.libmpv=/path/to/libmpv.so.2
-```
-
-You can check whether the library is visible to the dynamic linker with a command such as:
-
-```bash
-ldconfig -p | grep libmpv
-```
-
-Package names vary by distribution, so refer to your distribution's mpv/libmpv package or the official mpv installation page:
-
-- https://mpv.io/installation/
-
-### macOS
-
-Install mpv/libmpv using a package manager such as Homebrew or MacPorts, or another compatible build listed by mpv:
-
-- https://mpv.io/installation/
-
-For Homebrew:
-
-```bash
-brew install mpv
-```
-
-If the shared library is not detected automatically, provide its full path:
-
-```text
--Dmpvcraft.libmpv=/path/to/libmpv.dylib
-```
-
-Typical Homebrew library locations are under:
-
-```text
-/opt/homebrew/lib/
-```
-
-on Apple Silicon, or:
-
-```text
-/usr/local/lib/
-```
-
-on Intel Macs.
-
-## 3. Optional: install yt-dlp
-
-`yt-dlp` is **not required** for local files or direct media URLs.
-
-It is only used when you give MpvCraft a normal webpage URL that mpv cannot play directly.
-
-Download yt-dlp from its official project:
-
-- https://github.com/yt-dlp/yt-dlp
-
-MpvCraft looks for yt-dlp in this order:
-
-1. JVM property:
-
-   ```text
-   -Dmpvcraft.ytdlp=/path/to/yt-dlp
-   ```
-
-2. `ytDlpPath` in:
-
-   ```text
-   .minecraft/config/mpvcraft.json
-   ```
-
-3. Inside the Minecraft instance:
-
-   ```text
-   .minecraft/yt-dlp.exe
-   .minecraft/tools/yt-dlp.exe
-   .minecraft/mpvcraft/yt-dlp.exe
-   ```
-
-   On Linux/macOS the executable name is normally `yt-dlp`.
-
-4. The system `PATH`
-
-Website compatibility depends on yt-dlp and the website itself.
-
-**DRM-protected media is not supported.**
-
----
+Files and direct media URLs play without yt-dlp. Website compatibility depends on yt-dlp and the website.
 
 # Usage
 
@@ -302,7 +129,7 @@ Text and supported bitmap subtitles keep their horizontal centre alignment as su
 
 MpvCraft registers normal Minecraft key mappings, so every binding can be changed from Minecraft's Controls menu.
 
-Default Alpha 2 bindings:
+Default bindings:
 
 - **Left Arrow** - seek backward 5 seconds
 - **Right Arrow** - seek forward 5 seconds
@@ -352,6 +179,7 @@ Additional commands:
 /mpv volume <0-200>
 /mpv sub <file>
 /mpv skipintro
+/mpv ytdlp
 /mpv cmd <mpv command>
 ```
 
@@ -493,7 +321,7 @@ Hardware decoding is disabled by default:
 "hwdec": "no"
 ```
 
-This is intentional because Minecraft uses a desktop OpenGL context and some Windows mpv hardware-decoding interop paths are not compatible with that setup.
+Some Windows hardware decoders need a different type of OpenGL context to share GPU textures with libmpv.
 
 If software decoding is too slow, an advanced user can experiment with a copy-back decoder such as:
 
@@ -507,7 +335,7 @@ Compatibility depends on the system and GPU driver.
 
 # Current alpha limitations
 
-`0.1.0-alpha.2` is an unreleased alpha development build and is not a stable release.
+`0.1.0-alpha.3` is an unreleased alpha development build and is not a stable release.
 
 Known or expected limitations include:
 
@@ -592,15 +420,11 @@ Some implementation code may originate from AI-assisted generation, but it is re
 
 # Technical notes
 
-Minecraft's GUI rendering pipeline and libmpv maintain independent OpenGL state.
+MpvCraft calls libmpv through Java 25's Foreign Function & Memory API. The Minecraft launcher enables native access for 26.3. Custom launch scripts can pass `--enable-native-access=ALL-UNNAMED`.
 
-MpvCraft renders libmpv into owned OpenGL framebuffers and bridges the resulting textures into Minecraft's picture-in-picture rendering path.
+Under OpenGL, libmpv renders into a mod-owned framebuffer and MpvCraft copies the result to the HUD texture on the GPU. Under Vulkan, a hidden OpenGL context renders the frame and MpvCraft transfers the changed pixels through a reusable CPU buffer into a RenderPearl texture. The Vulkan transfer adds bandwidth and can cost more at large HUD sizes.
 
-The video frame remains GPU-side; MpvCraft does not intentionally copy every video frame through system RAM.
-
-Video opacity is applied to the rendered surface without asking libmpv to decode the frame again.
-
-Bitmap subtitle rendering uses a separate subtitle-only helper core and composites only the detected visible alpha crop.
+Both renderers composite opacity in the Minecraft GUI pipeline. Bitmap subtitles use a secondary libmpv core, and MpvCraft composites the visible alpha crop.
 
 ---
 
@@ -621,13 +445,12 @@ are adapted from **Odin** by odtheking under the BSD 3-Clause License:
 
 The required attribution is retained in the source and project license.
 
-MpvCraft dynamically links to **libmpv**. mpv/libmpv builds may include components under additional licenses depending on how they were compiled. If you redistribute a libmpv build yourself, make sure its redistribution terms are compatible with your distribution.
+MpvCraft dynamically links to the GPL libmpv 0.41.0 builds for [Linux and macOS](https://github.com/vegidio/binaries-mpv/tree/26.10.1) and the LGPL [mpv 0.42.0 builds for Windows](https://github.com/mpv-player/mpv/releases/tag/v0.42.0). Each platform archive inside `mpvcraft/natives/` includes the libmpv license and the upstream binary, build and source references in `UPSTREAM.txt`. The build script pins each native archive by SHA-256.
 
 ## Related projects
 
 - mpv: https://mpv.io/
 - mpv source: https://github.com/mpv-player/mpv
 - mpv installation guide: https://mpv.io/installation/
-- shinchiro Windows libmpv builds: https://sourceforge.net/projects/mpv-player-windows/files/libmpv/
 - yt-dlp: https://github.com/yt-dlp/yt-dlp
 - Fabric: https://fabricmc.net/
