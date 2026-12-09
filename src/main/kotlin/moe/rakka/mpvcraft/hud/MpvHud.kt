@@ -281,7 +281,7 @@ object MpvHud {
      * Mouse position in the same space our boxes live in.
      *
      * Because the pose is scaled by 1 / guiScale, that space spans
-     * window.screenWidth x window.screenHeight, which is exactly the space GLFW
+     * window.screenWidth x window.screenHeight, which is the space Minecraft
      * reports the cursor in. So this is a straight pass-through.
      */
     fun mouseX(): Float = mc.mouseHandler.xpos().toFloat()

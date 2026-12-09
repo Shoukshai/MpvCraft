@@ -149,7 +149,7 @@ Open the main MpvCraft menu.
 /mpv hud
 ```
 
-Open the HUD layout editor directly.
+Open the HUD layout editor directly. `/mpv layout` also opens it.
 
 ```text
 /mpv play <path-or-url>

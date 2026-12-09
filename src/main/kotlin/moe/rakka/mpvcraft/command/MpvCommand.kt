@@ -1,5 +1,6 @@
 package moe.rakka.mpvcraft.command
 
+import com.mojang.brigadier.Command
 import com.mojang.brigadier.arguments.ArgumentType
 import com.mojang.brigadier.arguments.IntegerArgumentType
 import com.mojang.brigadier.arguments.StringArgumentType
@@ -48,10 +49,16 @@ object MpvCommand {
 
     fun register() {
         ClientCommandRegistrationCallback.EVENT.register { dispatcher, _ ->
+            val openHud = Command<FabricClientCommandSource> {
+                pendingOpen = true
+                pendingHud = true
+                1
+            }
             dispatcher.register(
                 lit("mpv")
                     .executes { pendingOpen = true; pendingHud = false; 1 }
-                    .then(lit("hud").executes { pendingOpen = true; pendingHud = true; 1 })
+                    .then(lit("hud").executes(openHud))
+                    .then(lit("layout").executes(openHud))
                     .then(
                         lit("play").then(
                             arg("path", StringArgumentType.greedyString()).executes { ctx ->

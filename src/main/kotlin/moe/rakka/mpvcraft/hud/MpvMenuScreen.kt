@@ -1,5 +1,6 @@
 package moe.rakka.mpvcraft.hud
 
+import com.mojang.blaze3d.platform.InputConstants.MOUSE_BUTTON_LEFT
 import moe.rakka.mpvcraft.MpvCraft
 import moe.rakka.mpvcraft.MpvCraft.mc
 import moe.rakka.mpvcraft.mpv.MpvBitmapSubtitlePlayer
@@ -959,7 +960,7 @@ object MpvMenuScreen : Screen(MpvUi.text("MpvCraft")) {
     override fun mouseClicked(mouseButtonEvent: MouseButtonEvent, doubled: Boolean): Boolean {
         val mx = mouseButtonEvent.x()
         val my = mouseButtonEvent.y()
-        if (mouseButtonEvent.button() != 0) return super.mouseClicked(mouseButtonEvent, doubled)
+        if (mouseButtonEvent.button() != MOUSE_BUTTON_LEFT) return super.mouseClicked(mouseButtonEvent, doubled)
 
         if (openMediaChoice) {
             val (file, folder) = openMediaModalButtons()
@@ -1090,6 +1091,8 @@ object MpvMenuScreen : Screen(MpvUi.text("MpvCraft")) {
     }
 
     override fun mouseReleased(mouseButtonEvent: MouseButtonEvent): Boolean {
+        if (mouseButtonEvent.button() != MOUSE_BUTTON_LEFT) return super.mouseReleased(mouseButtonEvent)
+
         var consumed = false
         if (draggingPanel) { draggingPanel = false; cfg.save(); consumed = true }
         if (draggingVolume) { draggingVolume = false; cfg.save(); consumed = true }

@@ -1,5 +1,6 @@
 package moe.rakka.mpvcraft.hud
 
+import com.mojang.blaze3d.platform.InputConstants.MOUSE_BUTTON_LEFT
 import moe.rakka.mpvcraft.MpvCraft
 import moe.rakka.mpvcraft.MpvCraft.mc
 import moe.rakka.mpvcraft.mpv.MpvPlayer
@@ -200,7 +201,7 @@ object MpvHudScreen : Screen(MpvUi.text("MpvCraft HUD layout")) {
     }
 
     override fun mouseClicked(mouseButtonEvent: MouseButtonEvent, doubled: Boolean): Boolean {
-        if (mouseButtonEvent.button() != 0) return super.mouseClicked(mouseButtonEvent, doubled)
+        if (mouseButtonEvent.button() != MOUSE_BUTTON_LEFT) return super.mouseClicked(mouseButtonEvent, doubled)
         val mxGui = mouseButtonEvent.x()
         val myGui = mouseButtonEvent.y()
         if (doneRect().contains(mxGui, myGui)) {
@@ -245,7 +246,7 @@ object MpvHudScreen : Screen(MpvUi.text("MpvCraft HUD layout")) {
     }
 
     override fun mouseReleased(mouseButtonEvent: MouseButtonEvent): Boolean {
-        if (dragging != Target.NONE) {
+        if (mouseButtonEvent.button() == MOUSE_BUTTON_LEFT && dragging != Target.NONE) {
             dragging = Target.NONE
             subtitleCentered = currentSubtitleCentered()
             cfg.save()
