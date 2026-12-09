@@ -29,8 +29,19 @@ loom {
 
 tasks {
     processResources {
+        val metadata = listOf(
+            "mod_id",
+            "mod_version",
+            "mod_name",
+            "mod_description",
+            "loader_version",
+            "fabric_api_version",
+            "minecraft_version_range",
+            "fabric_kotlin_version",
+        ).associateWith { providers.gradleProperty(it).get() }
+        inputs.properties(metadata)
         filesMatching("fabric.mod.json") {
-            expand(getProperties())
+            expand(metadata)
         }
     }
 

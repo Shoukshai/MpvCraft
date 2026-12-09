@@ -4,7 +4,7 @@
 
 Play local videos or supported URLs in-game, move and resize the video independently from Minecraft's UI, select audio/subtitle tracks, browse chapters, and detach supported subtitles into their own HUD layer.
 
-> **Status:** `0.1.0-alpha.3` is currently an unreleased development build. Core playback is usable, but some features are still experimental and may change.
+> **Status:** `0.1.0-alpha.4` is an alpha pre-release. Core playback is usable and experimental features may change.
 
 ## Screenshots
 
@@ -335,7 +335,7 @@ Compatibility depends on the system and GPU driver.
 
 # Current alpha limitations
 
-`0.1.0-alpha.3` is an unreleased alpha development build and is not a stable release.
+The alpha has the following known limitations.
 
 Known or expected limitations include:
 

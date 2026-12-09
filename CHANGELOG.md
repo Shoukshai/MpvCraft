@@ -2,7 +2,12 @@
 
 All notable changes to **MpvCraft** are documented here.
 
-## [0.1.0-alpha.3] - Unreleased
+## [0.1.0-alpha.4] - 2026-12-09
+
+- Fixed left-click controls and HUD dragging on Minecraft 26.3.
+- Added `/mpv layout` as a second way to open the HUD editor directly.
+
+## [0.1.0-alpha.3] - 2026-12-09
 
 - Updated to Minecraft 26.3 and ported video and detached bitmap subtitles to its OpenGL and Vulkan renderers.
 - Bundled libmpv for x86-64 and ARM64 on Windows, Linux and macOS.
