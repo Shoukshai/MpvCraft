@@ -31,6 +31,8 @@ internal class MpvLibrary private constructor(private val symbols: SymbolLookup)
     private val getProperty = downcall("get_property_string", ADDRESS, ADDRESS, ADDRESS)
     private val free = downcallVoid("free", ADDRESS)
     private val observe = downcall("observe_property", JAVA_INT, ADDRESS, JAVA_LONG, ADDRESS, JAVA_INT)
+    private val hookAdd = downcall("hook_add", JAVA_INT, ADDRESS, JAVA_LONG, ADDRESS, JAVA_INT)
+    private val hookContinue = downcall("hook_continue", JAVA_INT, ADDRESS, JAVA_LONG)
     private val waitEvent = downcall("wait_event", ADDRESS, ADDRESS, JAVA_DOUBLE)
     private val wakeup = downcallVoid("wakeup", ADDRESS)
     private val errorString = downcall("error_string", ADDRESS, JAVA_INT)
@@ -101,6 +103,15 @@ internal class MpvLibrary private constructor(private val symbols: SymbolLookup)
 
     fun mpv_observe_property(ctx: MemorySegment, id: Long, name: String, format: Int): Int =
         Arena.ofConfined().use { observe.invokeExact(ctx, id, it.allocateFrom(name), format) as Int }
+
+    fun mpv_hook_add(ctx: MemorySegment, name: String, priority: Int): Int =
+        Arena.ofConfined().use { hookAdd.invokeExact(ctx, 0L, it.allocateFrom(name), priority) as Int }
+
+    fun mpv_hook_continue(ctx: MemorySegment, event: MemorySegment): Int {
+        // mpv_event_hook starts with a name pointer followed by the uint64_t id.
+        val id = event.reinterpret(16).get(JAVA_LONG, 8)
+        return hookContinue.invokeExact(ctx, id) as Int
+    }
 
     fun mpv_wait_event(ctx: MemorySegment, timeout: Double): MemorySegment? =
         (waitEvent.invokeExact(ctx, timeout) as MemorySegment).nonNull()
@@ -208,6 +219,7 @@ object Mpv {
     const val EVENT_END_FILE = 7
     const val EVENT_PLAYBACK_RESTART = 21
     const val EVENT_PROPERTY_CHANGE = 22
+    const val EVENT_HOOK = 25
     const val END_FILE_EOF = 0
     const val END_FILE_REDIRECT = 5
 

@@ -1,8 +1,10 @@
 package moe.rakka.mpvcraft.mpv
 
+import com.google.gson.JsonParser
 import moe.rakka.mpvcraft.MpvCraft
 import moe.rakka.mpvcraft.render.GlStateGuard
 import moe.rakka.mpvcraft.render.PlaybackGl
+import net.minecraft.network.chat.Component
 import org.lwjgl.sdl.SDLVideo
 import java.lang.foreign.ValueLayout.JAVA_INT
 import java.lang.foreign.ValueLayout.JAVA_LONG
@@ -11,6 +13,7 @@ import java.lang.foreign.ValueLayout.ADDRESS
 import java.lang.foreign.MemorySegment
 import org.lwjgl.opengl.GL33C
 import java.io.File
+import java.net.URI
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
@@ -20,8 +23,7 @@ import java.util.concurrent.atomic.AtomicLong
  * Threading contract, do not break it:
  *   - [init], [renderFrame] and [shutdown] MUST run on the Minecraft render thread, because
  *     they touch the OpenGL context.
- *   - the event loop runs on its own daemon thread and only ever writes
- *     @Volatile fields. It never calls OpenGL.
+ *   - the event loop updates playback state under playbackLock. It never calls OpenGL.
  */
 object MpvPlayer {
 
@@ -55,6 +57,10 @@ object MpvPlayer {
     private var requestedEntryId: Long? = null
     private var startedEntryId: Long? = null
     private var cancelledEntryId: Long? = null
+    // Accessed on the game thread. Stopping or replacing a load invalidates its setup callback.
+    private var pendingYouTubeSetup: Any? = null
+    private const val YTDLP_RESULT = "user-data/mpv/ytdl/json-subprocess-result"
+    private val diagnosticUrl = Regex("""https?://\S+""", RegexOption.IGNORE_CASE)
 
     private val naturalEndCounter = AtomicLong(0L)
     val naturalEndSerial: Long
@@ -217,6 +223,9 @@ object MpvPlayer {
         library.mpv_observe_property(h, Mpv.OBS_CACHE_PAUSED, "paused-for-cache", Mpv.FORMAT_FLAG)
         library.mpv_observe_property(h, Mpv.OBS_CACHE_PERCENT, "cache-buffering-state", Mpv.FORMAT_DOUBLE)
 
+        // END_FILE is queued before these hooks. Let the event loop read the
+        // resolver result before ytdl_hook clears it at C priority 0 (Lua 50).
+        library.mpv_hook_add(h, "on_after_end_file", -10)
         stopping.set(false)
         startEventLoop(library, h)
 
@@ -250,6 +259,10 @@ object MpvPlayer {
 
                 val ev = MpvEvent(evPtr)
                 if (ev.id == Mpv.EVENT_SHUTDOWN) return@Thread
+                if (ev.id == Mpv.EVENT_HOOK) {
+                    ev.data?.let { library.mpv_hook_continue(h, it) }
+                    continue
+                }
                 synchronized(playbackLock) {
                     when (ev.id) {
                         Mpv.EVENT_START_FILE -> {
@@ -281,6 +294,9 @@ object MpvPlayer {
         if (event.entryId == startedEntryId) startedEntryId = null
         if (!isCurrentEntry(event.entryId)) return
         val source = currentSource
+        val error = if (event.error < 0) {
+            resolverError(source) ?: library.mpv_error_string(event.error)
+        } else null
         clearMedia()
         requestedEntryId = if (event.reason == Mpv.END_FILE_REDIRECT) event.insertedEntryId else null
         if (requestedEntryId != null) {
@@ -288,8 +304,40 @@ object MpvPlayer {
             opening = true
         } else if (event.reason == Mpv.END_FILE_EOF && event.error == 0) {
             naturalEndCounter.incrementAndGet()
-        } else if (event.error < 0) {
-            MpvCraft.logger.warn("Playback failed: ${library.mpv_error_string(event.error)}")
+        } else if (error != null) {
+            showPlaybackError(error)
+        }
+    }
+
+    private fun resolverError(source: String?): String? {
+        if (source == null || (!looksLikeWebPage(source) && !source.startsWith("ytdl://"))) return null
+        val status = getProperty("$YTDLP_RESULT/status")?.toIntOrNull() ?: return null
+        if (status == 0) return null
+        val lines = resolverResultString("stderr").orEmpty().lineSequence().map(String::trim)
+        val detail = lines.firstOrNull { it.startsWith("ERROR:", ignoreCase = true) }
+            ?: lines.firstOrNull { it.isNotBlank() }
+        return detail?.let(::diagnosticDetail)
+            ?: resolverResultString("error_string")?.takeIf { it == "init" }?.let {
+                "yt-dlp could not be started"
+            }
+    }
+
+    // mpv prints strings from user-data as JSON, including quotes and escapes.
+    private fun resolverResultString(field: String): String? =
+        getProperty("$YTDLP_RESULT/$field")?.let { runCatching { JsonParser.parseString(it).asString }.getOrDefault(it) }
+
+    private fun diagnosticDetail(value: String): String =
+        diagnosticUrl.replace(value, "[URL]").take(400)
+
+    private fun showPlaybackError(detail: String) {
+        MpvCraft.logger.warn("Playback failed: $detail")
+        playbackNotice(Component.translatable("command.mpvcraft.playback.failed", detail))
+    }
+
+    private fun playbackNotice(message: Component) {
+        val client = MpvCraft.mc
+        client.schedule {
+            client.gui.hud.chat.addClientSystemMessage(Component.literal("[mpv] ").append(message))
         }
     }
 
@@ -778,21 +826,68 @@ object MpvPlayer {
 
     fun load(path: String) {
         if (!init()) return
+        val replacingSetup = pendingYouTubeSetup != null
+        pendingYouTubeSetup = null
+        if (isYouTubeUrl(path) && (ytDlpExecutable == null || !YtDlp.hasVerifiedDeno)) {
+            prepareYouTube(path)
+            return
+        }
         if (looksLikeWebPage(path) && ytDlpExecutable == null) {
             MpvCraft.logger.warn(
                 "Opening a web-page URL without a detected yt-dlp executable. " +
-                    "Run /mpv ytdlp to install the page resolver: $path"
+                    "Run /mpv ytdlp to install the page resolver."
             )
         }
-        val library = lib ?: return
-        val h = handle ?: return
+        if (!submitLoad(path) && replacingSetup) synchronized(playbackLock) { clearMedia() }
+    }
+
+    private fun prepareYouTube(path: String) {
+        stop()
+        val setup = Any()
+        pendingYouTubeSetup = setup
         synchronized(playbackLock) {
+            currentSource = path
+            opening = true
+        }
+        val client = MpvCraft.mc
+        Thread.ofVirtual().name("mpvcraft-youtube-setup").start {
+            val result = runCatching {
+                if (YtDlp.locate() == null) YtDlp.installOrUpdate().jsAvailable else {
+                    YtDlp.ensureDeno()
+                    true
+                }
+            }.onFailure { MpvCraft.logger.warn("YouTube resolver setup failed", it) }
+            client.schedule {
+                if (pendingYouTubeSetup !== setup) return@schedule
+                pendingYouTubeSetup = null
+                refreshYtDlp()
+                if (ytDlpExecutable == null) {
+                    synchronized(playbackLock) { clearMedia() }
+                    val detail = result.exceptionOrNull()?.message ?: "yt-dlp unavailable"
+                    showPlaybackError(diagnosticDetail(detail))
+                    return@schedule
+                }
+                if (result.getOrNull() != true) {
+                    playbackNotice(Component.translatable("command.mpvcraft.ytdlp.js_unavailable"))
+                }
+                if (!submitLoad(path)) synchronized(playbackLock) { clearMedia() }
+            }
+        }
+    }
+
+    private fun submitLoad(path: String): Boolean {
+        val library = lib ?: return false
+        val h = handle ?: return false
+        synchronized(playbackLock) {
+            // mpv's resolver publishes one subprocess result per core. Clear the
+            // previous status so a load that bypasses yt-dlp cannot reuse an old error.
+            library.mpv_set_property_string(h, "$YTDLP_RESULT/status", "")
             // Complete the request before processing START_FILE or END_FILE. An
             // old file ending after replacement must leave the new loading state alone.
             val id = library.loadFile(h, path)
             if (id == null) {
-                MpvCraft.logger.warn("libmpv rejected the media load request")
-                return
+                showPlaybackError("libmpv rejected the media load request")
+                return false
             }
             clearMedia()
             requestedEntryId = id
@@ -801,10 +896,12 @@ object MpvPlayer {
             appliedNativeSubVisibility = null
         }
         MpvBitmapSubtitlePlayer.deactivate()
+        return true
     }
 
     fun togglePause() = command("cycle", "pause")
     fun stop() {
+        pendingYouTubeSetup = null
         synchronized(playbackLock) {
             command("stop")
             cancelledEntryId = requestedEntryId ?: startedEntryId ?: cancelledEntryId
@@ -848,9 +945,8 @@ object MpvPlayer {
         }.joinToString(",")
         val deno = YtDlp.deno()
         val set = if (initializing) library::mpv_set_option_string else library::mpv_set_property_string
-        if (deno != null) {
-            set(h, "ytdl-raw-options", "js-runtimes=${mpvQuoted("deno:$deno")}")
-        }
+        val jsOptions = deno?.let { "js-runtimes=${mpvQuoted("deno:$it")}" }.orEmpty()
+        set(h, "ytdl-raw-options", jsOptions)
         val result = set(h, "script-opts", scriptOptions)
         if (result >= 0) {
             ytDlpExecutable = executable
@@ -862,6 +958,14 @@ object MpvPlayer {
 
     // mpv's key/value options use a UTF-8 byte count for %length% escapes.
     private fun mpvQuoted(value: String): String = "%${value.toByteArray(Charsets.UTF_8).size}%$value"
+
+    private fun isYouTubeUrl(value: String): Boolean {
+        val uri = runCatching { URI(value.removePrefix("ytdl://")) }.getOrNull() ?: return false
+        if (uri.scheme?.lowercase() !in setOf("https", "http")) return false
+        val host = uri.host?.trimEnd('.')?.lowercase() ?: return false
+        return host == "youtu.be" || host == "youtube.com" || host.endsWith(".youtube.com") ||
+            host == "youtube-nocookie.com" || host.endsWith(".youtube-nocookie.com")
+    }
 
     private fun looksLikeWebPage(value: String): Boolean {
         val lower = value.trim().lowercase()
@@ -879,6 +983,7 @@ object MpvPlayer {
         if (videoWidth > 0 && videoHeight > 0) videoWidth.toFloat() / videoHeight.toFloat() else 16f / 9f
 
     fun shutdown() {
+        pendingYouTubeSetup = null
         val library = lib ?: return
         val h = handle
 

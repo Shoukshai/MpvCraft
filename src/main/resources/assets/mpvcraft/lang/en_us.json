@@ -3,6 +3,7 @@
   "key.mpvcraft.seek_backward": "Seek backward 5 seconds",
   "key.mpvcraft.seek_forward": "Seek forward 5 seconds",
   "key.mpvcraft.play_pause": "Play / Pause",
+  "command.mpvcraft.playback.failed": "Playback failed: %s",
   "command.mpvcraft.ytdlp.checking": "Checking the latest yt-dlp version…",
   "command.mpvcraft.ytdlp.installed": "Installed yt-dlp %s.",
   "command.mpvcraft.ytdlp.updated": "Updated yt-dlp to %s.",

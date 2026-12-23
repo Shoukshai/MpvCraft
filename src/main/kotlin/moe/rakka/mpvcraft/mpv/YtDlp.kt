@@ -29,6 +29,10 @@ internal object YtDlp {
         HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(15))
             .followRedirects(HttpClient.Redirect.NORMAL).build()
     }
+    @Volatile private var verifiedDeno: Path? = null
+
+    val hasVerifiedDeno: Boolean
+        get() = verifiedDeno?.let(::usable) == true
 
     data class Result(val status: String, val version: String, val jsAvailable: Boolean)
 
@@ -55,12 +59,14 @@ internal object YtDlp {
     }
 
     fun deno(): Path? {
+        verifiedDeno?.takeIf(::usable)?.let { return it }
         val platform = DesktopPlatform.current ?: return null
         val name = if (platform.windows) "deno.exe" else "deno"
         return (sequenceOf(directory().resolve(name)) + onPath(name)).firstOrNull(::usable)
     }
 
     /** Called on a worker thread. The live mpv core is updated by the caller on the game thread. */
+    @Synchronized
     fun installOrUpdate(): Result {
         val platform = DesktopPlatform.current ?: throw IOException("Unsupported operating system or CPU")
         val installed = locate()
@@ -84,16 +90,23 @@ internal object YtDlp {
                 if (installed == null) "installed" else "updated"
             }
         }
-        val jsAvailable = runCatching { ensureDeno(platform) }.onFailure {
+        val jsAvailable = runCatching { ensureDeno() }.onFailure {
             MpvCraft.logger.warn("yt-dlp JavaScript runtime setup failed", it)
         }.isSuccess
         return Result(status, if (status == "current") installedVersion!! else tag, jsAvailable)
     }
 
-    private fun ensureDeno(platform: DesktopPlatform) {
+    @Synchronized
+    internal fun ensureDeno() {
+        if (hasVerifiedDeno) return
+        val platform = DesktopPlatform.current ?: throw IOException("Unsupported operating system or CPU")
         val name = if (platform.windows) "deno.exe" else "deno"
         val target = directory().resolve(name)
-        if ((sequenceOf(target) + onPath(name)).any { usable(it) && supportedDeno(it) }) return
+        val existing = (sequenceOf(target) + onPath(name)).firstOrNull { usable(it) && supportedDeno(it) }
+        if (existing != null) {
+            verifiedDeno = existing
+            return
+        }
 
         val triple = when (platform.os) {
             "windows" -> "pc-windows-msvc"
@@ -113,6 +126,7 @@ internal object YtDlp {
                 Files.move(candidate, target, ATOMIC_MOVE, REPLACE_EXISTING)
             }
         }
+        verifiedDeno = target
     }
 
     private fun supportedDeno(path: Path): Boolean {

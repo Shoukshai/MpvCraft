@@ -2,6 +2,11 @@
 
 All notable changes to **MpvCraft** are documented here.
 
+## [0.1.0-alpha.6] - 2026-12-23
+
+- Set up yt-dlp and Deno automatically when a YouTube link needs them.
+- Show playback errors in chat, including the resolver's diagnostic when available.
+
 ## [0.1.0-alpha.5] - Unreleased
 
 - Close the video at end of playback. Opening another video starts it immediately.

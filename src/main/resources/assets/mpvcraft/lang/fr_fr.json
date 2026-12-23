@@ -3,6 +3,7 @@
   "key.mpvcraft.seek_backward": "Reculer de 5 secondes",
   "key.mpvcraft.seek_forward": "Avancer de 5 secondes",
   "key.mpvcraft.play_pause": "Lecture / Pause",
+  "command.mpvcraft.playback.failed": "Échec de la lecture (%s)",
   "command.mpvcraft.ytdlp.checking": "Vérification de la dernière version de yt-dlp…",
   "command.mpvcraft.ytdlp.installed": "yt-dlp %s est installé.",
   "command.mpvcraft.ytdlp.updated": "yt-dlp a été mis à jour vers %s.",
