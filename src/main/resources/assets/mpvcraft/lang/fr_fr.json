@@ -8,5 +8,10 @@
   "command.mpvcraft.ytdlp.updated": "yt-dlp a été mis à jour vers %s.",
   "command.mpvcraft.ytdlp.current": "yt-dlp %s est déjà à jour.",
   "command.mpvcraft.ytdlp.failed": "Configuration de yt-dlp impossible (%s).",
-  "command.mpvcraft.ytdlp.js_unavailable": "Deno n’a pas pu être configuré. La lecture de YouTube peut nécessiter un moteur JavaScript."
+  "command.mpvcraft.ytdlp.js_unavailable": "Deno n’a pas pu être configuré. La lecture de YouTube peut nécessiter un moteur JavaScript.",
+  "hud.mpvcraft.opening": "Chargement du média…",
+  "hud.mpvcraft.buffering": "Mise en mémoire tampon…",
+  "hud.mpvcraft.buffering_percent": "Mise en mémoire tampon (%s %%)",
+  "hud.mpvcraft.ytdlp_update": "Installer / mettre à jour yt-dlp",
+  "hud.mpvcraft.ytdlp_updating": "Mise à jour de yt-dlp…"
 }

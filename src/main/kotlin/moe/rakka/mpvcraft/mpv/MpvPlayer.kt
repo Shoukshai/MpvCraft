@@ -47,7 +47,14 @@ object MpvPlayer {
     @Volatile var currentSource: String? = null; private set
     @Volatile var positionSeconds: Double = 0.0; private set
     @Volatile var durationSeconds: Double = 0.0; private set
-    @Volatile private var eofReached: Boolean = false
+    @Volatile var opening: Boolean = false; private set
+    @Volatile var pausedForCache: Boolean = false; private set
+    @Volatile var cachePercent: Int? = null; private set
+
+    private val playbackLock = Any()
+    private var requestedEntryId: Long? = null
+    private var startedEntryId: Long? = null
+    private var cancelledEntryId: Long? = null
 
     private val naturalEndCounter = AtomicLong(0L)
     val naturalEndSerial: Long
@@ -136,7 +143,7 @@ object MpvPlayer {
         library.mpv_set_option_string(h, "hwdec", hwdec)
         library.mpv_set_option_string(h, "terminal", "no")
         library.mpv_set_option_string(h, "idle", "yes")
-        library.mpv_set_option_string(h, "keep-open", "yes")
+        library.mpv_set_option_string(h, "keep-open", "no")
         library.mpv_set_option_string(h, "osc", "no")
         library.mpv_set_option_string(h, "input-default-bindings", "no")
 
@@ -207,7 +214,8 @@ object MpvPlayer {
         library.mpv_observe_property(h, Mpv.OBS_SID, "sid", Mpv.FORMAT_STRING)
         library.mpv_observe_property(h, Mpv.OBS_TIME_POS, "time-pos", Mpv.FORMAT_DOUBLE)
         library.mpv_observe_property(h, Mpv.OBS_DURATION, "duration", Mpv.FORMAT_DOUBLE)
-        library.mpv_observe_property(h, Mpv.OBS_EOF_REACHED, "eof-reached", Mpv.FORMAT_FLAG)
+        library.mpv_observe_property(h, Mpv.OBS_CACHE_PAUSED, "paused-for-cache", Mpv.FORMAT_FLAG)
+        library.mpv_observe_property(h, Mpv.OBS_CACHE_PERCENT, "cache-buffering-state", Mpv.FORMAT_DOUBLE)
 
         stopping.set(false)
         startEventLoop(library, h)
@@ -241,23 +249,23 @@ object MpvPlayer {
                 if (stopping.get()) return@Thread
 
                 val ev = MpvEvent(evPtr)
-                when (ev.id) {
-                    Mpv.EVENT_NONE -> Unit
-                    Mpv.EVENT_SHUTDOWN -> return@Thread
-                    Mpv.EVENT_FILE_LOADED -> {
-                        hasFile = true
-                        subtitlePresentationDirty.set(true)
+                if (ev.id == Mpv.EVENT_SHUTDOWN) return@Thread
+                synchronized(playbackLock) {
+                    when (ev.id) {
+                        Mpv.EVENT_START_FILE -> {
+                            startedEntryId = ev.data?.reinterpret(JAVA_LONG.byteSize())?.get(JAVA_LONG, 0)
+                            if (isCurrentEntry(startedEntryId)) opening = true
+                        }
+                        Mpv.EVENT_FILE_LOADED -> if (isCurrentEntry(startedEntryId)) {
+                            hasFile = true
+                            subtitlePresentationDirty.set(true)
+                        }
+                        Mpv.EVENT_PLAYBACK_RESTART -> if (isCurrentEntry(startedEntryId)) opening = false
+                        Mpv.EVENT_END_FILE -> ev.data?.let { handleEndFile(MpvEndFile(it), library) }
+                        Mpv.EVENT_PROPERTY_CHANGE -> if (isCurrentEntry(startedEntryId)) {
+                            ev.data?.let { handleProperty(ev.replyUserdata, it) }
+                        }
                     }
-                    Mpv.EVENT_END_FILE -> {
-                        eofReached = false
-                        hasFile = false
-                        positionSeconds = 0.0
-                        durationSeconds = 0.0
-                        subtitle = ""
-                        subtitlePresentation = SubtitlePresentation.NONE
-                        subtitlePresentationDirty.set(true)
-                    }
-                    Mpv.EVENT_PROPERTY_CHANGE -> ev.data?.let { handleProperty(ev.replyUserdata, it) }
                 }
             }
         }, "mpvcraft-events")
@@ -266,12 +274,47 @@ object MpvPlayer {
         eventThread = t
     }
 
+    private fun isCurrentEntry(id: Long?): Boolean =
+        id != null && id != cancelledEntryId && (requestedEntryId == null || requestedEntryId == id)
+
+    private fun handleEndFile(event: MpvEndFile, library: MpvLibrary) {
+        if (event.entryId == startedEntryId) startedEntryId = null
+        if (!isCurrentEntry(event.entryId)) return
+        val source = currentSource
+        clearMedia()
+        requestedEntryId = if (event.reason == Mpv.END_FILE_REDIRECT) event.insertedEntryId else null
+        if (requestedEntryId != null) {
+            currentSource = source
+            opening = true
+        } else if (event.reason == Mpv.END_FILE_EOF && event.error == 0) {
+            naturalEndCounter.incrementAndGet()
+        } else if (event.error < 0) {
+            MpvCraft.logger.warn("Playback failed: ${library.mpv_error_string(event.error)}")
+        }
+    }
+
+    private fun clearMedia() {
+        currentSource = null
+        hasFile = false
+        opening = false
+        paused = false
+        pausedForCache = false
+        cachePercent = null
+        positionSeconds = 0.0
+        durationSeconds = 0.0
+        subtitle = ""
+        title = ""
+        subtitlePresentation = SubtitlePresentation.NONE
+        subtitlePresentationDirty.set(true)
+    }
+
     private fun handleProperty(id: Long, dataPtr: MemorySegment) {
         val prop = MpvEventProperty(dataPtr)
         val d = prop.data ?: run {
             // property became unavailable
             if (id == Mpv.OBS_SUB_TEXT) subtitle = ""
-            if (id == Mpv.OBS_EOF_REACHED) eofReached = false
+            if (id == Mpv.OBS_CACHE_PAUSED) pausedForCache = false
+            if (id == Mpv.OBS_CACHE_PERCENT) cachePercent = null
             return
         }
         when (prop.format) {
@@ -301,11 +344,7 @@ object MpvPlayer {
                 val v = d.reinterpret(JAVA_INT.byteSize()).get(JAVA_INT, 0) != 0
                 when (id) {
                     Mpv.OBS_PAUSE -> paused = v
-                    Mpv.OBS_EOF_REACHED -> {
-                        val wasReached = eofReached
-                        eofReached = v
-                        if (v && !wasReached) naturalEndCounter.incrementAndGet()
-                    }
+                    Mpv.OBS_CACHE_PAUSED -> pausedForCache = v
                 }
             }
             Mpv.FORMAT_DOUBLE -> {
@@ -313,6 +352,7 @@ object MpvPlayer {
                 when (id) {
                     Mpv.OBS_TIME_POS -> positionSeconds = if (v.isFinite()) v.coerceAtLeast(0.0) else 0.0
                     Mpv.OBS_DURATION -> durationSeconds = if (v.isFinite()) v.coerceAtLeast(0.0) else 0.0
+                    Mpv.OBS_CACHE_PERCENT -> cachePercent = v.takeIf(Double::isFinite)?.toInt()?.coerceIn(0, 100)
                 }
             }
         }
@@ -744,32 +784,36 @@ object MpvPlayer {
                     "Run /mpv ytdlp to install the page resolver: $path"
             )
         }
+        val library = lib ?: return
+        val h = handle ?: return
+        synchronized(playbackLock) {
+            // Complete the request before processing START_FILE or END_FILE. An
+            // old file ending after replacement must leave the new loading state alone.
+            val id = library.loadFile(h, path)
+            if (id == null) {
+                MpvCraft.logger.warn("libmpv rejected the media load request")
+                return
+            }
+            clearMedia()
+            requestedEntryId = id
+            currentSource = path
+            opening = true
+            appliedNativeSubVisibility = null
+        }
         MpvBitmapSubtitlePlayer.deactivate()
-        currentSource = path
-        hasFile = false
-        positionSeconds = 0.0
-        durationSeconds = 0.0
-        eofReached = false
-        subtitle = ""
-        subtitlePresentation = SubtitlePresentation.NONE
-        subtitlePresentationDirty.set(true)
-        appliedNativeSubVisibility = null
-        command("loadfile", path, "replace")
     }
 
     fun togglePause() = command("cycle", "pause")
     fun stop() {
-        command("stop")
+        synchronized(playbackLock) {
+            command("stop")
+            cancelledEntryId = requestedEntryId ?: startedEntryId ?: cancelledEntryId
+            requestedEntryId = null
+            clearMedia()
+            appliedNativeSubVisibility = null
+        }
         MpvBitmapSubtitlePlayer.deactivate()
-        currentSource = null
-        hasFile = false
-        positionSeconds = 0.0
-        durationSeconds = 0.0
-        eofReached = false
-        subtitle = ""
-        subtitlePresentation = SubtitlePresentation.NONE
-        subtitlePresentationDirty.set(true)
-        appliedNativeSubVisibility = null
+        MpvPlaylist.cancelPendingAdvance()
     }
 
     fun seek(seconds: Int) = command("seek", seconds.toString(), "relative")
@@ -887,14 +931,10 @@ object MpvPlayer {
         handle = null
         lib = null
         frameReady.set(false)
-        currentSource = null
-        hasFile = false
-        positionSeconds = 0.0
-        durationSeconds = 0.0
-        eofReached = false
-        subtitle = ""
-        subtitlePresentation = SubtitlePresentation.NONE
-        subtitlePresentationDirty.set(true)
+        requestedEntryId = null
+        startedEntryId = null
+        cancelledEntryId = null
+        clearMedia()
         appliedNativeSubVisibility = null
         appliedSubEnabled = null
         appliedSubAttached = null

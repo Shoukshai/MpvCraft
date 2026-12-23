@@ -26,6 +26,8 @@ internal class MpvLibrary private constructor(private val symbols: SymbolLookup)
     private val setOption = downcall("set_option_string", JAVA_INT, ADDRESS, ADDRESS, ADDRESS)
     private val setProperty = downcall("set_property_string", JAVA_INT, ADDRESS, ADDRESS, ADDRESS)
     private val command = downcall("command", JAVA_INT, ADDRESS, ADDRESS)
+    private val commandRet = downcall("command_ret", JAVA_INT, ADDRESS, ADDRESS, ADDRESS)
+    private val freeNodeContents = downcallVoid("free_node_contents", ADDRESS)
     private val getProperty = downcall("get_property_string", ADDRESS, ADDRESS, ADDRESS)
     private val free = downcallVoid("free", ADDRESS)
     private val observe = downcall("observe_property", JAVA_INT, ADDRESS, JAVA_LONG, ADDRESS, JAVA_INT)
@@ -49,11 +51,43 @@ internal class MpvLibrary private constructor(private val symbols: SymbolLookup)
         Arena.ofConfined().use { setProperty.invokeExact(ctx, it.allocateFrom(name), it.allocateFrom(value)) as Int }
 
     fun mpv_command(ctx: MemorySegment, args: Array<out String>): Int = Arena.ofConfined().use { arena ->
+        command.invokeExact(ctx, commandArgs(arena, args)) as Int
+    }
+
+    fun loadFile(ctx: MemorySegment, path: String): Long? = Arena.ofConfined().use { arena ->
+        // mpv_node holds an 8-byte union, a format enum, and alignment padding.
+        val result = arena.allocate(16, 8)
+        val argv = commandArgs(arena, arrayOf("loadfile", path, "replace", "-1", "pause=no"))
+        val rc = commandRet.invokeExact(ctx, argv, result) as Int
+        if (rc < 0) return null
+        try {
+            entryId(result)
+        } finally {
+            freeNodeContents.invoke(result)
+        }
+    }
+
+    private fun entryId(result: MemorySegment): Long? {
+        if (result.get(JAVA_INT, 8) != Mpv.FORMAT_NODE_MAP) return null
+        // mpv_node_list is { int num; mpv_node *values; char **keys; }.
+        val list = result.get(ADDRESS, 0).reinterpret(24)
+        val count = list.get(JAVA_INT, 0)
+        val values = list.get(ADDRESS, 8).reinterpret(count * 16L)
+        val keys = list.get(ADDRESS, 16).reinterpret(count * ADDRESS.byteSize())
+        for (index in 0 until count) {
+            if (keys.getAtIndex(ADDRESS, index.toLong()).readCString() != "playlist_entry_id") continue
+            val offset = index * 16L
+            if (values.get(JAVA_INT, offset + 8) == Mpv.FORMAT_INT64) return values.get(JAVA_LONG, offset)
+        }
+        return null
+    }
+
+    private fun commandArgs(arena: Arena, args: Array<out String>): MemorySegment {
         val argv = arena.allocate(ADDRESS, args.size + 1L)
         args.forEachIndexed { index, arg ->
             argv.setAtIndex(ADDRESS, index.toLong(), arena.allocateFrom(arg))
         }
-        command.invokeExact(ctx, argv) as Int
+        return argv
     }
 
     fun mpv_get_property_string(ctx: MemorySegment, name: String): String? = Arena.ofConfined().use {
@@ -147,6 +181,15 @@ internal class MpvEventProperty(pointer: MemorySegment) {
     val data: MemorySegment? get() = property.get(ADDRESS, 2 * offset).nonNull()
 }
 
+internal class MpvEndFile(pointer: MemorySegment) {
+    private val event = pointer.reinterpret(32)
+    val reason: Int get() = event.get(JAVA_INT, 0)
+    val error: Int get() = event.get(JAVA_INT, 4)
+    val entryId: Long get() = event.get(JAVA_LONG, 8)
+    val insertedEntryId: Long? get() =
+        if (event.get(JAVA_INT, 24) > 0) event.get(JAVA_LONG, 16) else null
+}
+
 object Mpv {
     // mpv_format
     const val FORMAT_NONE = 0
@@ -154,14 +197,19 @@ object Mpv {
     const val FORMAT_FLAG = 3
     const val FORMAT_INT64 = 4
     const val FORMAT_DOUBLE = 5
+    const val FORMAT_NODE_MAP = 8
 
     // mpv_event_id
     const val EVENT_NONE = 0
     const val EVENT_SHUTDOWN = 1
     const val EVENT_LOG_MESSAGE = 2
+    const val EVENT_START_FILE = 6
     const val EVENT_FILE_LOADED = 8
     const val EVENT_END_FILE = 7
+    const val EVENT_PLAYBACK_RESTART = 21
     const val EVENT_PROPERTY_CHANGE = 22
+    const val END_FILE_EOF = 0
+    const val END_FILE_REDIRECT = 5
 
     // mpv_render_param_type
     const val RENDER_PARAM_INVALID = 0
@@ -187,5 +235,6 @@ object Mpv {
     const val OBS_SID = 6L
     const val OBS_TIME_POS = 7L
     const val OBS_DURATION = 8L
-    const val OBS_EOF_REACHED = 9L
+    const val OBS_CACHE_PAUSED = 9L
+    const val OBS_CACHE_PERCENT = 10L
 }

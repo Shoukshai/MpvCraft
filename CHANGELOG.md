@@ -2,6 +2,12 @@
 
 All notable changes to **MpvCraft** are documented here.
 
+## [0.1.0-alpha.5] - Unreleased
+
+- Close the video at end of playback. Opening another video starts it immediately.
+- Show loading and network buffer progress in the video HUD and playback menu.
+- Add an install and update button for yt-dlp in the media menu.
+
 ## [0.1.0-alpha.4] - 2026-12-09
 
 - Fixed left-click controls and HUD dragging on Minecraft 26.3.

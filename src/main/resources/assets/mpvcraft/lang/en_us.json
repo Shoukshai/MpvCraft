@@ -8,5 +8,10 @@
   "command.mpvcraft.ytdlp.updated": "Updated yt-dlp to %s.",
   "command.mpvcraft.ytdlp.current": "yt-dlp %s is already up to date.",
   "command.mpvcraft.ytdlp.failed": "Could not set up yt-dlp (%s).",
-  "command.mpvcraft.ytdlp.js_unavailable": "Deno could not be set up. YouTube playback may require a JavaScript runtime."
+  "command.mpvcraft.ytdlp.js_unavailable": "Deno could not be set up. YouTube playback may require a JavaScript runtime.",
+  "hud.mpvcraft.opening": "Loading media…",
+  "hud.mpvcraft.buffering": "Buffering…",
+  "hud.mpvcraft.buffering_percent": "Buffering %s%%",
+  "hud.mpvcraft.ytdlp_update": "Install / update yt-dlp",
+  "hud.mpvcraft.ytdlp_updating": "Updating yt-dlp…"
 }

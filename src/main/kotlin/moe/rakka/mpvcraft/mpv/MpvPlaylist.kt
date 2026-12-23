@@ -131,11 +131,12 @@ object MpvPlaylist {
         val serial = MpvPlayer.naturalEndSerial
         if (serial == observedNaturalEndSerial) return
         observedNaturalEndSerial = serial
-        if (!autoPlayNext || !active) return
-        if (currentIndex in 0 until entries.lastIndex && playIndex(currentIndex + 1)) {
-            // keep-open may have paused the previous item after reaching EOF.
-            MpvPlayer.setProperty("pause", "no")
-        }
+        if (!autoPlayNext || !active || MpvPlayer.currentSource != null) return
+        if (currentIndex in 0 until entries.lastIndex) playIndex(currentIndex + 1)
+    }
+
+    internal fun cancelPendingAdvance() {
+        observedNaturalEndSerial = MpvPlayer.naturalEndSerial
     }
 
     private fun resortPreservingCurrent() {

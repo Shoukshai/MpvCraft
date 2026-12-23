@@ -32,7 +32,7 @@ object MpvHud {
     fun videoHeight(): Int = (cfg.videoWidth / MpvPlayer.aspect()).toInt().coerceAtLeast(1)
 
     fun shouldShowVideo(): Boolean =
-        cfg.videoEnabled && MpvPlayer.available && MpvPlayer.hasFile
+        cfg.videoEnabled && MpvPlayer.available && (MpvPlayer.hasFile || MpvLoadingBar.visible)
 
     /** HUD layer callback, runs every frame while in game. */
     fun render(context: GuiGraphicsExtractor, tickCounter: DeltaTracker) {
@@ -74,6 +74,8 @@ object MpvHud {
 
         if (MpvPlayer.hasFile) {
             MpvPipRenderer.draw(context, cfg.videoX, cfg.videoY, w, h, cfg.videoOpacity)
+        } else if (MpvLoadingBar.visible) {
+            context.fill(cfg.videoX, cfg.videoY, cfg.videoX + w, cfg.videoY + h, 0xCC101010.toInt())
         } else if (editing) {
             // Nothing loaded yet, show a placeholder so the box is still grabbable.
             context.fill(cfg.videoX, cfg.videoY, cfg.videoX + w, cfg.videoY + h, 0xCC101010.toInt())
@@ -89,6 +91,11 @@ object MpvHud {
             )
         }
 
+        if (MpvLoadingBar.visible && h >= 22) {
+            val loadingWidth = (w - 8).coerceAtMost(240)
+            MpvLoadingBar.draw(context, cfg.videoX + (w - loadingWidth) / 2,
+                cfg.videoY + (h - 26).coerceAtLeast(0), loadingWidth, physicalPixels = true)
+        }
         if (editing) outline(context, videoBox, videoBox.contains(mouseX(), mouseY()))
     }
 

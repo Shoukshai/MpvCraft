@@ -3,12 +3,14 @@ package moe.rakka.mpvcraft.hud
 import com.mojang.blaze3d.platform.InputConstants.MOUSE_BUTTON_LEFT
 import moe.rakka.mpvcraft.MpvCraft
 import moe.rakka.mpvcraft.MpvCraft.mc
+import moe.rakka.mpvcraft.command.MpvCommand
 import moe.rakka.mpvcraft.mpv.MpvBitmapSubtitlePlayer
 import moe.rakka.mpvcraft.mpv.MpvPlayer
 import moe.rakka.mpvcraft.mpv.MpvPlaylist
 import net.minecraft.client.gui.GuiGraphicsExtractor
 import net.minecraft.client.gui.screens.Screen
 import net.minecraft.client.input.MouseButtonEvent
+import net.minecraft.network.chat.Component
 import java.io.File
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -224,6 +226,7 @@ object MpvMenuScreen : Screen(MpvUi.text("MpvCraft")) {
     }
 
     private fun timelineTrackRect(): Rect = Rect(leftCard().x + 16, leftY(84), leftCard().w - 32, 8)
+    private fun ytDlpButtonRect(): Rect = Rect(leftCard().x + 14, leftY(179), leftCard().w - 28, 20)
     private fun mediaButtonRects(): Pair<Rect, Rect> {
         val card = leftCard()
         val gap = 6
@@ -365,13 +368,15 @@ object MpvMenuScreen : Screen(MpvUi.text("MpvCraft")) {
         MpvUi.draw(g, "MpvCraft", panelX + 18, panelY + 11, TEXT, size = 18, bold = true)
         val state = when {
             filePickerBusy -> "Opening"
+            MpvPlayer.pausedForCache -> Component.translatable("hud.mpvcraft.buffering").string
+            MpvPlayer.opening -> Component.translatable("hud.mpvcraft.opening").string
             MpvPlayer.hasFile && MpvPlayer.paused -> "Paused"
             MpvPlayer.hasFile -> "Playing"
             else -> "Ready"
         }
         val stateColor = when {
             filePickerError != null -> BAD
-            filePickerBusy -> WARN
+            filePickerBusy || MpvLoadingBar.visible -> WARN
             MpvPlayer.hasFile -> ACCENT
             else -> MUTED
         }
@@ -429,13 +434,18 @@ object MpvMenuScreen : Screen(MpvUi.text("MpvCraft")) {
             Triple(if (MpvPlayer.paused) ActionIcon.PLAY else ActionIcon.PAUSE, if (MpvPlayer.paused) "Play" else "Pause", MpvPlayer.hasFile),
             Triple(ActionIcon.FORWARD, "+5s", MpvPlayer.hasFile),
             Triple(ActionIcon.NEXT, "Next", MpvPlaylist.currentIndex in 0 until MpvPlaylist.entries.lastIndex),
-            Triple(ActionIcon.STOP, "Stop", MpvPlayer.hasFile),
+            Triple(ActionIcon.STOP, "Stop", MpvPlayer.hasFile || MpvPlayer.opening),
             Triple(ActionIcon.SKIP, "Skip OP", MpvPlayer.introTarget(chapters) != null),
         )
         actions.zip(specs).forEachIndexed { index, (rect, spec) ->
             if (leftVisible(rect)) drawActionButton(g, rect, spec.first, spec.second, spec.third, rect.contains(mouseX.toDouble(), mouseY.toDouble()), primary = index == 2)
         }
-        drawTimeline(g, mouseX, mouseY)
+        if (MpvLoadingBar.visible) {
+            val track = timelineTrackRect()
+            MpvLoadingBar.draw(g, track.x, track.y - 2, track.w)
+        } else {
+            drawTimeline(g, mouseX, mouseY)
+        }
     }
 
     private fun drawTimeline(g: GuiGraphicsExtractor, mouseX: Int, mouseY: Int) {
@@ -467,6 +477,13 @@ object MpvMenuScreen : Screen(MpvUi.text("MpvCraft")) {
         val (open, subs) = mediaButtonRects()
         if (leftVisible(open)) drawPillButton(g, open, MiniIcon.FOLDER, "Open Media", !filePickerBusy, open.contains(mouseX.toDouble(), mouseY.toDouble()))
         if (leftVisible(subs)) drawPillButton(g, subs, MiniIcon.SUBTITLES, "Add Subtitle", MpvPlayer.hasFile && !filePickerBusy, subs.contains(mouseX.toDouble(), mouseY.toDouble()))
+        val updater = ytDlpButtonRect()
+        if (leftVisible(updater)) {
+            val updating = MpvCommand.isUpdatingYtDlp
+            val key = if (updating) "hud.mpvcraft.ytdlp_updating" else "hud.mpvcraft.ytdlp_update"
+            drawPillButton(g, updater, MiniIcon.LINK, Component.translatable(key).string,
+                !updating, updater.contains(mouseX.toDouble(), mouseY.toDouble()))
+        }
     }
 
     private fun drawLeftVolume(g: GuiGraphicsExtractor, mouseX: Int, mouseY: Int) {
@@ -994,7 +1011,7 @@ object MpvMenuScreen : Screen(MpvUi.text("MpvCraft")) {
                 2 -> if (MpvPlayer.hasFile) MpvPlayer.togglePause()
                 3 -> if (MpvPlayer.hasFile) MpvPlayer.seek(5)
                 4 -> MpvPlaylist.next()
-                5 -> if (MpvPlayer.hasFile) { MpvPlayer.stop(); refreshMediaLists() }
+                5 -> if (MpvPlayer.hasFile || MpvPlayer.opening) { MpvPlayer.stop(); refreshMediaLists() }
                 6 -> if (MpvPlayer.introTarget(chapters) != null) skipIntro()
             }
             return true
@@ -1002,7 +1019,7 @@ object MpvMenuScreen : Screen(MpvUi.text("MpvCraft")) {
 
         val timeline = timelineTrackRect()
         val timelineHit = Rect(timeline.x - 2, timeline.y - 7, timeline.w + 4, timeline.h + 14)
-        if (leftHit(timelineHit, mx, my) && MpvPlayer.hasFile && MpvPlayer.durationSeconds > 0.0) {
+        if (leftHit(timelineHit, mx, my) && !MpvLoadingBar.visible && MpvPlayer.hasFile && MpvPlayer.durationSeconds > 0.0) {
             draggingTimeline = true
             lastTimelineSeek = Double.NaN
             updateTimelineFromMouse(mx, force = true)
@@ -1012,6 +1029,7 @@ object MpvMenuScreen : Screen(MpvUi.text("MpvCraft")) {
         val (open, addSub) = mediaButtonRects()
         if (leftHit(open, mx, my) && !filePickerBusy) { openMediaChoice = true; return true }
         if (leftHit(addSub, mx, my) && MpvPlayer.hasFile && !filePickerBusy) { addSubtitleFile(); return true }
+        if (leftHit(ytDlpButtonRect(), mx, my)) { MpvCommand.installYtDlp(); return true }
 
         val volume = volumeTrackRect()
         val volumeHit = Rect(volume.x - 3, volume.y - 7, volume.w + 6, volume.h + 14)

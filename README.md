@@ -4,7 +4,7 @@
 
 Play local videos or supported URLs in-game, move and resize the video independently from Minecraft's UI, select audio/subtitle tracks, browse chapters, and detach supported subtitles into their own HUD layer.
 
-> **Status:** `0.1.0-alpha.4` is an alpha pre-release. Core playback is usable and experimental features may change.
+> **Status:** `0.1.0-alpha.5` is in development. Core playback is usable and experimental features may change.
 
 ## Screenshots
 
@@ -59,7 +59,7 @@ To use a custom libmpv 2.x build, set `-Dmpvcraft.libmpv=/absolute/path/to/the/l
 
 ## Webpage playback
 
-Run `/mpv ytdlp` in a world or on a server. The command checks the official stable release, installs yt-dlp if it is missing, and updates it when a newer version is available. If the selected executable is already current, the command keeps it. The command also sets up Deno when needed for YouTube extraction.
+Use **Install / update yt-dlp** in the media menu or run `/mpv ytdlp` in a world or on a server. MpvCraft checks the official stable release, installs yt-dlp if it is missing, and updates it when a newer version is available. It keeps an executable that is already current and sets up Deno when needed for YouTube extraction.
 
 MpvCraft stores managed tools under `mpvcraft/tools` in the instance and uses them on the next playback request. It can also discover an existing tool through `-Dmpvcraft.ytdlp`, the `ytDlpPath` setting, the instance root, `tools/`, `mpvcraft/` or the system `PATH`. When an external copy is outdated, the command installs an updated managed copy and leaves the external executable in place.
 

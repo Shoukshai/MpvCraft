@@ -134,7 +134,10 @@ object MpvCommand {
         }
     }
 
-    private fun installYtDlp() {
+    internal val isUpdatingYtDlp: Boolean
+        get() = updatingYtDlp.get()
+
+    internal fun installYtDlp() {
         if (!updatingYtDlp.compareAndSet(false, true)) {
             say(Component.translatable("command.mpvcraft.ytdlp.checking"))
             return
