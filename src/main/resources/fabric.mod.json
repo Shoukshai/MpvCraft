@@ -7,6 +7,7 @@
   "authors": ["Shouk"],
   "license": "BSD-3-Clause",
   "environment": "client",
+  "mixins": ["mpvcraft.mixins.json"],
   "entrypoints": {
     "client": [
       {

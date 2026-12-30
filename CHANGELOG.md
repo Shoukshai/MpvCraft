@@ -2,6 +2,10 @@
 
 All notable changes to **MpvCraft** are documented here.
 
+## [0.1.0-alpha.7] - 2026-12-30
+
+- Fixed a crash when starting playback in borderless fullscreen on Windows with Vulkan. Minecraft could apply the hidden video window's 1 × 1 size to the game, leaving a zero-width render target. MpvCraft now keeps that window's events separate from the game window.
+
 ## [0.1.0-alpha.6] - 2026-12-23
 
 - Set up yt-dlp and Deno automatically when a YouTube link needs them.

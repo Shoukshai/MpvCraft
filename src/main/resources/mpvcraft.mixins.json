@@ -1,0 +1,9 @@
+{
+  "required": true,
+  "package": "moe.rakka.mpvcraft.mixin",
+  "compatibilityLevel": "JAVA_25",
+  "client": ["WindowMixin"],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}
